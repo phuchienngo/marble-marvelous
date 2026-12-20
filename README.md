@@ -65,20 +65,20 @@ Generated APK:
 
 - Release: `bazel-bin/app.apk`
 
-Set the wallpaper through Android's live wallpaper picker:
+Open **Live wallpapers** in Google Wallpapers, or launch Android's live
+wallpaper picker over ADB:
 
 ```sh
 adb shell am start -a android.service.wallpaper.LIVE_WALLPAPER_CHOOSER
 ```
 
-Then choose **Marvelous Marble** and tap **Set wallpaper**.
+Choose **Earth**, **Earth Detail**, or **Seasonal Earth** and tap **Set wallpaper**.
 
 ## Live wallpaper collection
 
-Open Marvelous Marble from the launcher or choose an entry in Android's live
-wallpaper picker. Each entry opens its own preview. Use the collection screen
-or the preview gear to enable location for the entire app. Approximate location
-is sufficient, and the app uses the time zone or region as a fallback.
+Marvelous Marble installs all three live wallpapers in a single APK. Each
+entry opens its own preview. Use the preview gear to enable approximate
+location for the entire app. Earth uses the time zone or region as a fallback.
 
 - **Earth** uses the imported day, night-light and cloud textures for a full
   view of the rotating globe.

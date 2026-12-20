@@ -1,10 +1,6 @@
 package com.phuchienngo.marblemarvelous.permissions
 
 import android.app.Activity
-import android.app.WallpaperManager
-import android.content.ActivityNotFoundException
-import android.content.ComponentName
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.view.View
@@ -12,19 +8,14 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import com.phuchienngo.marblemarvelous.R
-import com.phuchienngo.marblemarvelous.filament.AstronomyDetailWallpaperService
-import com.phuchienngo.marblemarvelous.filament.AstronomyEarthWallpaperService
-import com.phuchienngo.marblemarvelous.filament.FilamentWallpaperService
 import com.phuchienngo.marblemarvelous.location.UserLocationEarth
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 
-open class PermissionsActivity : Activity() {
-  protected open val showCollection: Boolean = false
+class PermissionsActivity : Activity() {
   private lateinit var location: Button
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -35,27 +26,10 @@ open class PermissionsActivity : Activity() {
     content.setPadding(padding, padding, padding, padding)
     content.setBackgroundColor(Color.rgb(13, 24, 41))
     val title: TextView = TextView(this)
-    val titleId: Int = if (showCollection) {
-      R.string.app_name
-    } else {
-      R.string.permissions_activity
-    }
-    title.setText(titleId)
+    title.setText(R.string.permissions_activity)
     title.setTextColor(Color.WHITE)
     title.textSize = 22f
     content.addView(title)
-
-    if (showCollection) {
-      content.addView(previewButton(R.string.style_astronomy, AstronomyEarthWallpaperService::class.java))
-      content.addView(previewButton(
-        R.string.style_astronomy_detail,
-        AstronomyDetailWallpaperService::class.java
-      ))
-      content.addView(previewButton(
-        R.string.globe_wallpaper_name,
-        FilamentWallpaperService::class.java
-      ))
-    }
 
     val description: TextView = TextView(this)
     description.setTextColor(Color.LTGRAY)
@@ -70,15 +44,13 @@ open class PermissionsActivity : Activity() {
       return@request
     }
     content.addView(location)
-    if (!showCollection) {
-      val done: Button = Button(this)
-      done.setText(R.string.done)
-      done.setOnClickListener close@{ _: View ->
-        finish()
-        return@close
-      }
-      content.addView(done)
+    val done: Button = Button(this)
+    done.setText(R.string.done)
+    done.setOnClickListener close@{ _: View ->
+      finish()
+      return@close
     }
+    content.addView(done)
     val scroll: ScrollView = ScrollView(this)
     scroll.addView(content)
     setContentView(scroll)
@@ -98,22 +70,6 @@ open class PermissionsActivity : Activity() {
     if (requestCode == PERMISSION_REQUEST_CODE) {
       updateLocation(LocationPermissions.isGranted(permissions, grantResults))
     }
-  }
-
-  private fun previewButton(label: Int, service: Class<out FilamentWallpaperService>): Button {
-    val button: Button = Button(this)
-    button.setText(label)
-    button.setOnClickListener preview@{ _: View ->
-      val intent: Intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
-        .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, service))
-      try {
-        startActivity(intent)
-      } catch (_: ActivityNotFoundException) {
-        Toast.makeText(this, R.string.preview_unavailable, Toast.LENGTH_SHORT).show()
-      }
-      return@preview
-    }
-    return button
   }
 
   private fun updateLocation(granted: Boolean) {

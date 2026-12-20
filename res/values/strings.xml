@@ -9,7 +9,6 @@
     <string name="style_astronomy_detail">Earth Detail</string>
     <string name="astronomy_description">A full view of Earth with changing day and night lighting.</string>
     <string name="astronomy_detail_description">A closer view of Earth centered on your location.</string>
-    <string name="preview_unavailable">Wallpaper preview is unavailable.</string>
     <string name="permission_location">Use my location</string>
     <string name="location_enabled">Location enabled</string>
     <string name="location_explanation">Approximate location is shared by all wallpapers in this collection. Without it, Earth uses your time zone or region.</string>
