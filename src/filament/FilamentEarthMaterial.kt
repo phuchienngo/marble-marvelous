@@ -1,20 +1,6 @@
 package com.phuchienngo.marblemarvelous.filament
 
-import android.content.Context
-import com.google.android.filament.Engine
-import com.google.android.filament.Material
-
 internal object FilamentEarthMaterial {
-  fun create(
-    context: Context,
-    engine: Engine
-  ): Material = FilamentMaterialLoader.load(context, engine, ASSET_PATH)
-
-  fun createCloudShell(
-    context: Context,
-    engine: Engine
-  ): Material = FilamentMaterialLoader.load(context, engine, CLOUD_SHELL_ASSET_PATH)
-
   const val ASTRONOMY: String = "astronomy"
   const val HAS_WEATHER: String = "hasWeather"
   const val HAS_CLOUD_PROPERTIES: String = "hasCloudProperties"

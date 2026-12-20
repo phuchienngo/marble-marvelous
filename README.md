@@ -128,7 +128,8 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
   the aurora/cloud refresh coroutines on wallpaper visibility.
 - `filament/FilamentEarthRenderer.kt` owns each wallpaper's swap chain, camera,
   scene, and frame rendering. Home, lock screen, and preview renderers share
-  the Vulkan engine and matching texture data managed by `FilamentRuntime`.
+  the Vulkan engine, meshes, material definitions, and matching textures through
+  `FilamentRuntime`.
 - `location/UserLocationEarth.kt` is an app-scoped wrapper around
   `LocationManager`, permission state, and the bundled country-fallback
   table; injected once and shared by every renderer instance.

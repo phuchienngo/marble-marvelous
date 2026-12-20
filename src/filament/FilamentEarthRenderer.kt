@@ -7,16 +7,12 @@ import com.google.android.filament.Box
 import com.google.android.filament.Camera
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
-import com.google.android.filament.IndexBuffer
-import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
-import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
 import com.google.android.filament.TransformManager
-import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
 import com.phuchienngo.marblemarvelous.earth.EarthLocationMath
@@ -25,12 +21,7 @@ import com.phuchienngo.marblemarvelous.location.UserLocationEarth
 import com.phuchienngo.marblemarvelous.math.Vec3
 import com.phuchienngo.marblemarvelous.utils.DateUtils
 import com.phuchienngo.marblemarvelous.utils.FrustumUtils
-import java.io.InputStream
-import java.nio.ByteBuffer
 import java.time.Instant
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import java.nio.ShortBuffer
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -43,6 +34,7 @@ internal class FilamentEarthRenderer(
   private val motionClock: FilamentEarthMotionClock
 ) {
   private val engine: Engine
+  private val assets: FilamentSceneAssets
   private val entityManager: EntityManager
   private var swapChain: SwapChain? = null
   private var attachedSurface: Surface? = null
@@ -53,16 +45,10 @@ internal class FilamentEarthRenderer(
   private val camera: Camera
   private val earthEntity: Int
   private val cloudEntity: Int
-  private val material: Material
   private val materialInstance: MaterialInstance
-  private val cloudMaterial: Material
   private val cloudMaterialInstance: MaterialInstance
-  private val earthMeshRadius: Float
   private val earthTextures: FilamentEarthTextures
-  private val vertexBuffer: VertexBuffer
-  private val indexBuffer: IndexBuffer
   private val stars: FilamentStars
-  private val skybox: Skybox
   private var cameraAspectRatio: Float = 1.0f
   private var cameraVerticalFovDegrees: Float = CAMERA_FOV_DEGREES
   private var cameraNeedsUpdate: Boolean = true
@@ -88,6 +74,7 @@ internal class FilamentEarthRenderer(
     try {
       engine = FilamentRuntime.acquireEngine()
       cleanupStack.register(FilamentRuntime::releaseEngine)
+      assets = FilamentRuntime.sceneAssets(context)
       entityManager = EntityManager.get()
       Log.i(TAG, "Filament backend: ${engine.backend}")
 
@@ -104,14 +91,7 @@ internal class FilamentEarthRenderer(
       view.antiAliasing = View.AntiAliasing.NONE
       view.isPostProcessingEnabled = false
 
-      skybox = cleanupStack.own(
-        Skybox
-          .Builder()
-          .color(0.0f, 0.0f, 0.012f, 1.0f)
-          .build(engine),
-        engine::destroySkybox
-      )
-      scene.skybox = skybox
+      scene.skybox = assets.skybox
 
       cameraEntity = cleanupStack.own(entityManager.create(), entityManager::destroy)
       camera = engine.createCamera(cameraEntity)
@@ -121,38 +101,24 @@ internal class FilamentEarthRenderer(
       }
       view.camera = camera
 
-      val mesh: FilamentEarthMeshData =
-        context.assets.open(EARTH_MODEL_ASSET).use meshAsset@{ input: InputStream ->
-          return@meshAsset FilamentG3dbEarthMesh.load(input)
-        }
-      earthMeshRadius = mesh.boundingHalfExtent
-      vertexBuffer = cleanupStack.own(createVertexBuffer(mesh), engine::destroyVertexBuffer)
-      indexBuffer = cleanupStack.own(createIndexBuffer(mesh), engine::destroyIndexBuffer)
-      material = cleanupStack.own(FilamentEarthMaterial.create(context, engine), engine::destroyMaterial)
-      materialInstance = cleanupStack.own(material.createInstance(), engine::destroyMaterialInstance)
-      cloudMaterial = cleanupStack.own(FilamentEarthMaterial.createCloudShell(context, engine), engine::destroyMaterial)
-      cloudMaterialInstance = cleanupStack.own(cloudMaterial.createInstance(), engine::destroyMaterialInstance)
+      materialInstance = cleanupStack.own(assets.earthMaterial.createInstance(), engine::destroyMaterialInstance)
+      cloudMaterialInstance = cleanupStack.own(assets.cloudMaterial.createInstance(), engine::destroyMaterialInstance)
       earthTextures = FilamentEarthTextures.create(context, engine, style)
       cleanupStack.register(earthTextures::destroy)
       earthTextures.bind(materialInstance)
       earthTextures.bindCloudShell(cloudMaterialInstance)
       materialInstance.setParameter(FilamentEarthMaterial.AURORA_ACTIVITY, DEFAULT_AURORA_ACTIVITY)
 
-      earthEntity = addSphere(mesh.indexCount, materialInstance, earthMeshRadius, cleanupStack)
+      earthEntity = addSphere(materialInstance, assets.earthRadius, cleanupStack)
       cloudEntity = addSphere(
-        mesh.indexCount,
         cloudMaterialInstance,
-        earthMeshRadius * CLOUD_SHELL_BOUND_SCALE,
+        assets.earthRadius * CLOUD_SHELL_BOUND_SCALE,
         cleanupStack
       )
       val transformManager: TransformManager = engine.transformManager
       transformManager.setTransform(transformManager.getInstance(cloudEntity), cloudTransform)
 
-      stars = FilamentStars.create(context, engine, entityManager)
-      cleanupStack.register releaseStars@{
-        stars.destroy(engine, entityManager)
-        return@releaseStars
-      }
+      stars = FilamentStars.create(engine, entityManager, assets.starsMaterial, assets.starsIndices, cleanupStack)
       scene.addEntity(stars.entity)
       cleanupStack.register removeStars@{
         scene.removeEntity(stars.entity)
@@ -263,14 +229,9 @@ internal class FilamentEarthRenderer(
     entityManager.destroy(cloudEntity)
     engine.destroyEntity(earthEntity)
     entityManager.destroy(earthEntity)
-    engine.destroyVertexBuffer(vertexBuffer)
-    engine.destroyIndexBuffer(indexBuffer)
     engine.destroyMaterialInstance(cloudMaterialInstance)
-    engine.destroyMaterial(cloudMaterial)
     engine.destroyMaterialInstance(materialInstance)
-    engine.destroyMaterial(material)
     earthTextures.destroy()
-    engine.destroySkybox(skybox)
     engine.destroyCameraComponent(cameraEntity)
     entityManager.destroy(cameraEntity)
     engine.destroyView(view)
@@ -282,7 +243,6 @@ internal class FilamentEarthRenderer(
   // The Filament builder is Java and cannot accept named arguments.
   @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
   private fun addSphere(
-    indexCount: Int,
     materialInstance: MaterialInstance,
     radius: Float,
     cleanup: FailureCleanupStack
@@ -290,7 +250,14 @@ internal class FilamentEarthRenderer(
     val entity: Int = cleanup.own(entityManager.create(), entityManager::destroy)
     RenderableManager
       .Builder(RENDERABLE_COUNT)
-      .geometry(PRIMITIVE_INDEX, RenderableManager.PrimitiveType.TRIANGLES, vertexBuffer, indexBuffer, 0, indexCount)
+      .geometry(
+        PRIMITIVE_INDEX,
+        RenderableManager.PrimitiveType.TRIANGLES,
+        assets.earthVertices,
+        assets.earthIndices,
+        0,
+        assets.earthIndexCount
+      )
       .material(PRIMITIVE_INDEX, materialInstance)
       .boundingBox(Box(0.0f, 0.0f, 0.0f, radius, radius, radius))
       .culling(true)
@@ -300,43 +267,6 @@ internal class FilamentEarthRenderer(
     cleanup.own(entity, engine::destroyEntity)
     scene.addEntity(entity)
     return cleanup.own(entity, scene::removeEntity)
-  }
-
-  private fun createVertexBuffer(mesh: FilamentEarthMeshData): VertexBuffer {
-    val buffer: VertexBuffer =
-      VertexBuffer
-        .Builder()
-        .bufferCount(VERTEX_BUFFER_COUNT)
-        .vertexCount(mesh.vertexCount)
-        .attribute(
-          VertexBuffer.VertexAttribute.POSITION,
-          POSITION_BUFFER_INDEX,
-          VertexBuffer.AttributeType.FLOAT3,
-          0,
-          POSITION_STRIDE_BYTES
-        )
-        .attribute(
-          VertexBuffer.VertexAttribute.CUSTOM0,
-          LOOKUP_NORMAL_BUFFER_INDEX,
-          VertexBuffer.AttributeType.FLOAT4,
-          0,
-          LOOKUP_NORMAL_STRIDE_BYTES
-        )
-        .build(engine)
-    buffer.setBufferAt(engine, POSITION_BUFFER_INDEX, directFloatBuffer(mesh.positions))
-    buffer.setBufferAt(engine, LOOKUP_NORMAL_BUFFER_INDEX, directFloatBuffer(mesh.lookupNormals))
-    return buffer
-  }
-
-  private fun createIndexBuffer(mesh: FilamentEarthMeshData): IndexBuffer {
-    val buffer: IndexBuffer =
-      IndexBuffer
-        .Builder()
-        .indexCount(mesh.indexCount)
-        .bufferType(IndexBuffer.Builder.IndexType.USHORT)
-        .build(engine)
-    buffer.setBuffer(engine, directShortBuffer(mesh.indices))
-    return buffer
   }
 
   private fun updateEarthTransform(frameTimeNanos: Long) {
@@ -394,7 +324,7 @@ internal class FilamentEarthRenderer(
           radius = 1.0f,
           earthRotationDegrees = 0.0f
         )
-        .scale(earthMeshRadius)
+        .scale(assets.earthRadius)
     cloudMaterialInstance.setParameter(
       FilamentEarthMaterial.USER_LOCATION,
       markerDirection.x,
@@ -492,28 +422,6 @@ internal class FilamentEarthRenderer(
   }
 
   companion object {
-    private fun directFloatBuffer(values: FloatArray): FloatBuffer {
-      val buffer: FloatBuffer =
-        ByteBuffer
-          .allocateDirect(values.size * FLOAT_BYTES)
-          .order(ByteOrder.nativeOrder())
-          .asFloatBuffer()
-      buffer.put(values)
-      buffer.flip()
-      return buffer
-    }
-
-    private fun directShortBuffer(values: ShortArray): ShortBuffer {
-      val buffer: ShortBuffer =
-        ByteBuffer
-          .allocateDirect(values.size * SHORT_BYTES)
-          .order(ByteOrder.nativeOrder())
-          .asShortBuffer()
-      buffer.put(values)
-      buffer.flip()
-      return buffer
-    }
-
     private const val CAMERA_FAR: Double = 20.0
     private const val CAMERA_FOV_DEGREES: Float = 20.0f
     private const val CAMERA_NEAR: Double = 0.1
@@ -521,19 +429,11 @@ internal class FilamentEarthRenderer(
     private const val CLOUD_SHELL_SCALE: Float = 1.0028f
     private const val DATE_SAMPLE_INTERVAL_MILLIS: Long = 1000L
     private const val DEFAULT_AURORA_ACTIVITY: Float = 0.25f
-    private const val EARTH_MODEL_ASSET: String = "earth/earth.g3db"
     private const val EARTH_SURFACE_RADIUS: Float = 0.6570345f
-    private const val FLOAT_BYTES: Int = 4
     private const val FULL_ROTATION_DEGREES: Float = 360.0f
-    private const val LOOKUP_NORMAL_BUFFER_INDEX: Int = 1
-    private const val LOOKUP_NORMAL_STRIDE_BYTES: Int = 16
     private const val NO_TRANSFORM_INSTANCE: Int = 0
-    private const val POSITION_BUFFER_INDEX: Int = 0
-    private const val POSITION_STRIDE_BYTES: Int = 12
     private const val PRIMITIVE_INDEX: Int = 0
     private const val RENDERABLE_COUNT: Int = 1
-    private const val SHORT_BYTES: Int = 2
-    private const val VERTEX_BUFFER_COUNT: Int = 2
     private const val REFERENCE_HEIGHT: Float = 16.0f
     private const val REFERENCE_WIDTH: Float = 9.0f
     private const val TAG: String = "FilamentWallpaper"

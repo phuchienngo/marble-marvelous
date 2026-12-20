@@ -1,6 +1,5 @@
 package com.phuchienngo.marblemarvelous.filament
 
-import android.content.Context
 import com.google.android.filament.Box
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -19,10 +18,8 @@ import kotlin.random.Random
 
 internal class FilamentStars private constructor(
   val entity: Int,
-  private val material: Material,
   private val materialInstance: MaterialInstance,
   private val vertexBuffer: VertexBuffer,
-  private val indexBuffer: IndexBuffer,
   private val seeds: List<StarSeed>
 ) {
   // Interleaved position + color + custom0 (twinkle params) vertex data. Rebuilt
@@ -95,9 +92,7 @@ internal class FilamentStars private constructor(
     engine.destroyEntity(entity)
     entityManager.destroy(entity)
     engine.destroyVertexBuffer(vertexBuffer)
-    engine.destroyIndexBuffer(indexBuffer)
     engine.destroyMaterialInstance(materialInstance)
-    engine.destroyMaterial(material)
   }
 
   private data class StarSeed(
@@ -114,13 +109,14 @@ internal class FilamentStars private constructor(
   companion object {
     @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
     fun create(
-      context: Context,
       engine: Engine,
-      entityManager: EntityManager
+      entityManager: EntityManager,
+      material: Material,
+      indexBuffer: IndexBuffer,
+      cleanup: FailureCleanupStack
     ): FilamentStars {
-      val material: Material = createMaterial(context, engine)
-      val materialInstance: MaterialInstance = material.createInstance()
-      val vertexBuffer: VertexBuffer =
+      val materialInstance: MaterialInstance = cleanup.own(material.createInstance(), engine::destroyMaterialInstance)
+      val vertexBuffer: VertexBuffer = cleanup.own(
         VertexBuffer
           .Builder()
           .bufferCount(VERTEX_BUFFER_COUNT)
@@ -146,15 +142,10 @@ internal class FilamentStars private constructor(
             CUSTOM0_OFFSET_BYTES,
             VERTEX_STRIDE_BYTES
           )
-          .build(engine)
-      val indexBuffer: IndexBuffer =
-        IndexBuffer
-          .Builder()
-          .indexCount(STAR_COUNT * INDICES_PER_STAR)
-          .bufferType(IndexBuffer.Builder.IndexType.USHORT)
-          .build(engine)
-      indexBuffer.setBuffer(engine, directShortBuffer(createIndices()))
-      val entity: Int = entityManager.create()
+          .build(engine),
+        engine::destroyVertexBuffer
+      )
+      val entity: Int = cleanup.own(entityManager.create(), entityManager::destroy)
       RenderableManager
         .Builder(RENDERABLE_COUNT)
         .geometry(
@@ -180,20 +171,27 @@ internal class FilamentStars private constructor(
         .castShadows(false)
         .receiveShadows(false)
         .build(engine, entity)
+      cleanup.own(entity, engine::destroyEntity)
       return FilamentStars(
         entity = entity,
-        material = material,
         materialInstance = materialInstance,
         vertexBuffer = vertexBuffer,
-        indexBuffer = indexBuffer,
         seeds = createSeeds()
       )
     }
 
-    private fun createMaterial(
-      context: Context,
-      engine: Engine
-    ): Material = FilamentMaterialLoader.load(context, engine, MATERIAL_ASSET_PATH)
+    fun createIndexBuffer(engine: Engine, cleanup: FailureCleanupStack): IndexBuffer {
+      val buffer: IndexBuffer = cleanup.own(
+        IndexBuffer
+          .Builder()
+          .indexCount(STAR_COUNT * INDICES_PER_STAR)
+          .bufferType(IndexBuffer.Builder.IndexType.USHORT)
+          .build(engine),
+        engine::destroyIndexBuffer
+      )
+      buffer.setBuffer(engine, directShortBuffer(createIndices()))
+      return buffer
+    }
 
     private fun createSeeds(): List<StarSeed> {
       val random: Random = Random(STAR_SEED)

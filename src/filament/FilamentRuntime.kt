@@ -1,5 +1,6 @@
 package com.phuchienngo.marblemarvelous.filament
 
+import android.content.Context
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -12,6 +13,7 @@ internal object FilamentRuntime {
   private var initialized: Boolean = false
   private var engine: Engine? = null
   private var rendererCount: Int = 0
+  private var sceneAssets: FilamentSceneAssets? = null
   private val sharedTextures: MutableMap<String, TextureEntry> = mutableMapOf()
 
   fun acquireEngine(): Engine {
@@ -38,10 +40,27 @@ internal object FilamentRuntime {
     if (rendererCount == 0) {
       engine = null
       sharedTextures.clear()
-      current.destroy()
+      val assets: FilamentSceneAssets? = sceneAssets
+      sceneAssets = null
+      try {
+        assets?.destroy(current)
+      } finally {
+        current.destroy()
+      }
       return
     }
     current.flush()
+  }
+
+  fun sceneAssets(context: Context): FilamentSceneAssets {
+    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    val existing: FilamentSceneAssets? = sceneAssets
+    if (existing != null) {
+      return existing
+    }
+    val created: FilamentSceneAssets = FilamentSceneAssets.create(context, requireNotNull(engine))
+    sceneAssets = created
+    return created
   }
 
   fun acquireTexture(key: String, load: () -> Texture): TextureLease {
