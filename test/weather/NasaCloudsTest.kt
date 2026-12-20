@@ -6,6 +6,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
 import java.time.LocalDate
 import java.io.File
 import java.io.FileOutputStream
@@ -73,6 +75,49 @@ class NasaCloudsTest {
     buffer.clear()
     assertFalse(NasaClouds.isCacheCurrent(directory, date))
     assertNull(NasaClouds.readCache(cache, buffer, date))
+    assertEquals(0, buffer.position())
+  }
+
+  @Test
+  fun restoresPackedPropertyFacesAndRejectsATruncatedStream() {
+    val directory: File = createCacheDirectory()
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val cache: File = NasaCloudProperties.cacheFile(directory)
+    val expected: ByteArray = ByteArray(NasaCloudProperties.FACE_BYTES)
+    for (offset: Int in expected.indices step NasaCloudProperties.CHANNELS) {
+      val pixel: Int = offset / NasaCloudProperties.CHANNELS
+      NasaCloudProperties.writeMeasurement(expected, offset, pixel.toByte())
+      NasaCloudProperties.writeMeasurement(expected, offset + 2, (pixel / NasaCloudProperties.FACE_SIZE).toByte())
+    }
+    DataInputStream(ByteArrayInputStream(expected)).use expectedFaces@{ input: DataInputStream ->
+      FileOutputStream(cache).use writeCache@{ file: FileOutputStream ->
+        file.write(NasaCloudProperties.PACKED_HEADER)
+        GZIPOutputStream(file).use packed@{ output: GZIPOutputStream ->
+          output.write(date.toString().toByteArray(Charsets.US_ASCII))
+          repeat(NasaClouds.FACE_COUNT) packFace@{
+            NasaCloudProperties.packLegacyFace(input, output)
+            return@packFace
+          }
+          return@packed
+        }
+        return@writeCache
+      }
+      assertEquals(-1, input.read())
+      return@expectedFaces
+    }
+
+    val buffer: ByteBuffer = ByteBuffer.allocate(expected.size)
+    assertEquals(date, NasaClouds.readCache(cache, buffer, expectedDate = date))
+    assertTrue(expected.contentEquals(buffer.array()))
+    buffer.clear()
+    assertNull(NasaClouds.readCache(cache, buffer, expectedDate = date.plusDays(1)))
+    assertEquals(0, buffer.position())
+
+    RandomAccessFile(cache, "rw").use truncate@{ file: RandomAccessFile ->
+      file.setLength(file.length() - 1)
+      return@truncate
+    }
+    assertNull(NasaClouds.readCache(cache, buffer, expectedDate = date))
     assertEquals(0, buffer.position())
   }
 

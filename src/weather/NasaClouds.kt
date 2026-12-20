@@ -82,7 +82,7 @@ internal class NasaClouds {
       return false
     }
     if (isCacheCurrent(destination, date, NasaCloudProperties.FACE_BYTES)) {
-      compressRawCache(destination, date, NasaCloudProperties.FACE_BYTES)
+      packCurrentProperties(destination, date)
       return false
     }
     val height: ByteArray? = downloadProperty(context, date, NasaCloudProperties.Product.HEIGHT)
@@ -90,8 +90,8 @@ internal class NasaClouds {
     if (height == null && thickness == null) {
       return false
     }
-    return writeCacheFile(destination, date) writeFace@{ index: Int, output: OutputStream ->
-      NasaCloudProperties.writeFace(index, height, thickness, output)
+    return writeCacheFile(destination, date, packedProperties = true, smallerThan = null) writeFace@{ index: Int, output: OutputStream ->
+      NasaCloudProperties.writePackedFace(index, height, thickness, output)
       return@writeFace
     }
   }
@@ -285,7 +285,7 @@ internal class NasaClouds {
     directory: File,
     date: LocalDate,
     source: EquirectangularCloudSource
-  ): Boolean = writeCacheFile(cacheFile(directory), date) writeFace@{ faceIndex: Int, output: OutputStream ->
+  ): Boolean = writeCacheFile(cacheFile(directory), date, packedProperties = false, smallerThan = null) writeFace@{ faceIndex: Int, output: OutputStream ->
     writeSmoothedRawFace(faceIndex, source, output)
     return@writeFace
   }
@@ -293,11 +293,16 @@ internal class NasaClouds {
   private suspend fun writeCacheFile(
     destination: File,
     date: LocalDate,
+    packedProperties: Boolean,
+    smallerThan: Long?,
     writeFace: (Int, OutputStream) -> Unit
   ): Boolean {
     val temporary: File = File(destination.parentFile, destination.name + ".tmp")
     return try {
       FileOutputStream(temporary).use writeFile@{ file: FileOutputStream ->
+        if (packedProperties) {
+          file.write(NasaCloudProperties.PACKED_HEADER)
+        }
         GZIPOutputStream(file).use writeFaces@{ outputStream: GZIPOutputStream ->
           outputStream.write(date.toString().toByteArray(Charsets.US_ASCII))
           for (faceIndex: Int in FACES.indices) {
@@ -312,7 +317,7 @@ internal class NasaClouds {
       }
       currentCoroutineContext().ensureActive()
       // Readers see the old file or the complete replacement.
-      temporary.renameTo(destination)
+      (smallerThan == null || temporary.length() < smallerThan) && temporary.renameTo(destination)
     } catch (cancelled: CancellationException) {
       throw cancelled
     } catch (e: Exception) {
@@ -336,7 +341,7 @@ internal class NasaClouds {
         }
         input.skipNBytes((CACHE_HEADER_BYTES - 1).toLong())
         val scratch: ByteArray = ByteArray(CACHE_COPY_BUFFER_BYTES)
-        val compressed: Boolean = writeCacheFile(file, date) writeFace@{ _: Int, output: OutputStream ->
+        val compressed: Boolean = writeCacheFile(file, date, packedProperties = false, smallerThan = null) writeFace@{ _: Int, output: OutputStream ->
           var remaining: Int = faceBytes / FACE_COUNT
           while (remaining > 0) {
             val count: Int = minOf(remaining, scratch.size)
@@ -353,6 +358,31 @@ internal class NasaClouds {
       }
     } catch (failure: IOException) {
       Log.w(TAG, "Could not open NASA cache for compression", failure)
+    }
+  }
+
+  private suspend fun packCurrentProperties(file: File, date: LocalDate) {
+    val originalBytes: Long = file.length()
+    try {
+      readCacheContents(file) legacy@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
+        if (packed || !hasExpectedLength(rawLength, NasaCloudProperties.FACE_BYTES) || readObservationDate(input) != date) {
+          return@legacy
+        }
+        val migrated: Boolean =
+          writeCacheFile(file, date, packedProperties = true, smallerThan = originalBytes) writeFace@{ face: Int, output: OutputStream ->
+            NasaCloudProperties.packLegacyFace(input, output)
+            if (face == FACES.lastIndex && input.read() != -1) {
+              throw IOException("Unexpected data after the NASA cloud property faces")
+            }
+            return@writeFace
+          }
+        if (migrated) {
+          Log.i(TAG, "Packed NASA property cache from $originalBytes to ${file.length()} bytes")
+        }
+        return@legacy
+      }
+    } catch (failure: IOException) {
+      Log.w(TAG, "Could not open the NASA property cache for packing", failure)
     }
   }
 
@@ -614,14 +644,22 @@ internal class NasaClouds {
       faceBytes: Int
     ): Boolean =
       try {
-        readCacheContents(cacheFile) currentCache@{ input: DataInputStream, rawLength: Long? ->
+        readCacheContents(cacheFile) currentCache@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
+          if (packed && faceBytes != NasaCloudProperties.FACE_BYTES) {
+            return@currentCache false
+          }
           if (!hasExpectedLength(rawLength, faceBytes) || readObservationDate(input) != observationDate) {
             return@currentCache false
           }
           if (rawLength != null) {
             return@currentCache true
           }
-          input.skipNBytes(faceBytes.toLong())
+          val storedBytes: Int = if (packed) {
+            NasaCloudProperties.PACKED_BYTES
+          } else {
+            faceBytes
+          }
+          input.skipNBytes(storedBytes.toLong())
           return@currentCache input.read() == -1
         }
       } catch (_: IOException) {
@@ -635,21 +673,21 @@ internal class NasaClouds {
     ): LocalDate? {
       val position: Int = buffer.position()
       val observation: LocalDate? = try {
-        readCacheContents(cacheFile) readFaces@{ input: DataInputStream, rawLength: Long? ->
-          if (!hasExpectedLength(rawLength, buffer.remaining())) {
+        readCacheContents(cacheFile) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
+          if (!hasExpectedLength(rawLength, buffer.remaining()) || (packed && buffer.remaining() != NasaCloudProperties.FACE_BYTES)) {
             return@readFaces null
           }
           val date: LocalDate = readObservationDate(input) ?: return@readFaces null
           if (expectedDate != null && expectedDate != date) {
             return@readFaces null
           }
-          val channel: ReadableByteChannel = Channels.newChannel(input)
-          while (buffer.hasRemaining()) {
-            if (channel.read(buffer) < 0) {
-              return@readFaces null
-            }
+          val complete: Boolean = if (packed) {
+            NasaCloudProperties.readPacked(input, buffer)
+            true
+          } else {
+            readRawFaces(input, buffer)
           }
-          if (input.read() != -1) {
+          if (!complete || input.read() != -1) {
             return@readFaces null
           }
           return@readFaces date
@@ -663,17 +701,33 @@ internal class NasaClouds {
       return observation
     }
 
-    private fun <T> readCacheContents(
+    private fun readRawFaces(input: DataInputStream, buffer: ByteBuffer): Boolean {
+      val channel: ReadableByteChannel = Channels.newChannel(input)
+      while (buffer.hasRemaining()) {
+        if (channel.read(buffer) < 0) {
+          return false
+        }
+      }
+      return true
+    }
+
+    private inline fun <T> readCacheContents(
       file: File,
-      read: (DataInputStream, Long?) -> T
+      read: (DataInputStream, Long?, Boolean) -> T
     ): T {
       return FileInputStream(file).use source@{ stream: FileInputStream ->
         val rawLength: Long = stream.channel.size()
         val buffered: BufferedInputStream = stream.buffered()
-        buffered.mark(2)
-        val compressed: Boolean = buffered.read() == GZIP_HEADER_FIRST_BYTE &&
-          buffered.read() == GZIP_HEADER_SECOND_BYTE
-        buffered.reset()
+        val header: ByteArray = NasaCloudProperties.PACKED_HEADER
+        buffered.mark(header.size)
+        val prefix: ByteArray = buffered.readNBytes(header.size)
+        val packed: Boolean = prefix.contentEquals(header)
+        if (!packed) {
+          buffered.reset()
+        }
+        val compressed: Boolean = packed || (
+          prefix.size >= 2 && prefix[0] == GZIP_HEADER_FIRST_BYTE.toByte() && prefix[1] == GZIP_HEADER_SECOND_BYTE.toByte()
+          )
         val content: InputStream = if (compressed) {
           GZIPInputStream(buffered)
         } else {
@@ -684,7 +738,7 @@ internal class NasaClouds {
             null
           } else {
             rawLength
-          })
+          }, packed)
         }
       }
     }
