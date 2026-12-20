@@ -145,11 +145,12 @@ internal object FilamentKtxCubeTextureArrayLoader {
     require(faceBytes > 0)
     val levelBytes: Int = Math.multiplyExact(faceBytes, CUBEMAP_FACE_COUNT)
     return CubemapUploadLayout(
-      descriptorBytes = levelBytes,
+      faceBytes = faceBytes,
       levelBytes = levelBytes
     )
   }
 
+  @Suppress("DEPRECATION")
   private fun setCubemapLevel(
     texture: Texture,
     engine: Engine,
@@ -159,14 +160,26 @@ internal object FilamentKtxCubeTextureArrayLoader {
     uploadLayout: CubemapUploadLayout,
     release: Runnable
   ) {
+    val openGl: Boolean = engine.backend == Engine.Backend.OPENGL
+    val compressedBytes: Int =
+      if (openGl) {
+        uploadLayout.faceBytes
+      } else {
+        uploadLayout.levelBytes
+      }
     val descriptor: Texture.PixelBufferDescriptor =
-      Texture.PixelBufferDescriptor(
-        buffer,
-        compressedFormat,
-        uploadLayout.descriptorBytes
-      )
+      Texture.PixelBufferDescriptor(buffer, compressedFormat, compressedBytes)
     // Filament needs a handler to invoke the Java callback and unmap the upload.
     descriptor.setCallback(FilamentRuntime.renderHandler, release)
+    if (openGl) {
+      // The OpenGL driver expects the compressed byte count and offset for each cube face.
+      val faceOffsets: IntArray =
+        IntArray(CUBEMAP_FACE_COUNT) { face: Int ->
+          return@IntArray face * uploadLayout.faceBytes
+        }
+      texture.setImage(engine, level, descriptor, faceOffsets)
+      return
+    }
     texture.setImage(
       engine,
       level,
@@ -181,7 +194,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
   }
 
   internal data class CubemapUploadLayout(
-    val descriptorBytes: Int,
+    val faceBytes: Int,
     val levelBytes: Int
   )
 

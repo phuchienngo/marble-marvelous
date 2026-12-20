@@ -1,7 +1,7 @@
 # Marvelous Marble
 
-Android live wallpaper that renders a 3D Earth with Filament on the Vulkan
-backend. The wallpaper shows seasonal day cube maps, night city lights,
+Android live wallpaper that renders a 3D Earth with Filament. The wallpaper
+shows seasonal day cube maps, night city lights,
 atmosphere, ocean specular, NASA MODIS cloud cover with bundled detail
 shading, an aurora curtain driven by the real planetary Kp index, and a "you
 are here" location marker.
@@ -14,7 +14,6 @@ are here" location marker.
 - NOAA and bundled country data use small format-specific parsers.
 - Date/time math uses `java.time`.
 - Runtime permission screen is a plain `View`.
-- Vulkan is requested through Filament's Android backend.
 - Cached cloud masks are generated from NASA GIBS MODIS cloud-fraction imagery.
 - Aurora activity is polled from the NOAA SWPC planetary Kp-index feed while
   the wallpaper is visible, and paused otherwise.
@@ -128,7 +127,7 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
   the aurora/cloud refresh coroutines on wallpaper visibility.
 - `filament/FilamentEarthRenderer.kt` owns each wallpaper's swap chain, camera,
   scene, and frame rendering. Home, lock screen, and preview renderers share
-  the Vulkan engine, meshes, material definitions, and matching textures through
+  the Filament engine, meshes, material definitions, and matching textures through
   `FilamentRuntime`.
 - `location/UserLocationEarth.kt` is an app-scoped wrapper around
   `LocationManager`, permission state, and the bundled country-fallback
@@ -136,7 +135,7 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
 - `space/AuroraActivityProvider.kt` fetches the NOAA planetary Kp index and
   maps it to a 0..1 aurora activity level.
 - `materials/*.mat` holds the Filament material sources, and
-  `assets/filament/*.filamat` holds the precompiled Vulkan mobile
+  `assets/filament/*.filamat` holds the precompiled Vulkan and OpenGL mobile
   material packages loaded by the renderer.
 - `filament/FilamentKtxCubeTextureArrayLoader.kt` uploads compressed KTX cube
   faces as native cubemaps so filtering remains continuous across face edges.
@@ -222,12 +221,14 @@ renderer keeps the last valid cache.
 
 ## Rendering And Power
 
-- The live wallpaper runs on Filament with the Vulkan backend.
+- Filament uses OpenGL on the Galaxy S25 variant SM-S931B with the SM8750 SoC
+  to reduce graphics memory use. Other devices use Vulkan. If OpenGL engine
+  creation fails, Filament tries Vulkan.
 - The wallpaper service renders through Android `Choreographer`, scheduling
   the next frame `postFrameCallbackDelayed` to keep the ~18 FPS idle target
   without extra vsync wake-ups.
 - Rendering and cloud/aurora refresh coroutines stop when the wallpaper is hidden.
-  A single thread owns the Vulkan engine and its renderers.
+  A single thread owns the Filament engine and its renderers.
 - The swap chain is released 200 ms after hiding a wallpaper. Returning to a
   still-live renderer recreates the swap chain with the current surface dimensions.
 - A surface received while hidden is attached when the wallpaper becomes visible.
@@ -255,11 +256,11 @@ Regenerate the precompiled materials after editing any `materials`
 source with the Filament `matc` command-line tool:
 
 ```sh
-matc -p mobile -a vulkan -o assets/filament/earth.filamat \
+matc -p mobile -a vulkan -a opengl -o assets/filament/earth.filamat \
   materials/earth.mat
-matc -p mobile -a vulkan -o assets/filament/cloud-shell.filamat \
+matc -p mobile -a vulkan -a opengl -o assets/filament/cloud-shell.filamat \
   materials/cloud-shell.mat
-matc -p mobile -a vulkan -o assets/filament/stars.filamat \
+matc -p mobile -a vulkan -a opengl -o assets/filament/stars.filamat \
   materials/stars.mat
 ```
 

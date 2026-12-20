@@ -1,9 +1,11 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Log
 import com.google.android.filament.Engine
 import com.google.android.filament.Filament
 import com.google.android.filament.Texture
@@ -27,10 +29,22 @@ internal object FilamentRuntime {
       Filament.init()
       initialized = true
     }
-    val created: Engine = Engine.create(Engine.Backend.VULKAN)
+    val created: Engine = createEngine()
     engine = created
     rendererCount = 1
     return created
+  }
+
+  private fun createEngine(): Engine {
+    // This Galaxy S25 variant has lower graphics memory use with OpenGL.
+    if (Build.MODEL == "SM-S931B" && Build.SOC_MODEL == "SM8750") {
+      try {
+        return Engine.create(Engine.Backend.OPENGL)
+      } catch (failure: IllegalStateException) {
+        Log.w(TAG, "OpenGL engine creation failed, trying Vulkan", failure)
+      }
+    }
+    return Engine.create(Engine.Backend.VULKAN)
   }
 
   fun releaseEngine() {
@@ -97,6 +111,7 @@ internal object FilamentRuntime {
   }
 
   private const val RENDER_THREAD_NAME: String = "MarbleRenderer"
+  private const val TAG: String = "FilamentRuntime"
 
   class TextureLease internal constructor(val texture: Texture, private val key: String) {
     fun release() = releaseTexture(key)

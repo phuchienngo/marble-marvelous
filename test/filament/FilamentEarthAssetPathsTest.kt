@@ -174,12 +174,12 @@ class FilamentEarthAssetPathsTest {
   }
 
   @Test
-  fun compressedCubemapUploadCoversAllFacesInOneRegion() {
+  fun compressedCubemapUploadSizesCoverOneFaceAndTheWholeLevel() {
     val layout: FilamentKtxCubeTextureArrayLoader.CubemapUploadLayout =
       FilamentKtxCubeTextureArrayLoader.cubemapUploadLayout(faceBytes = 16)
 
-    assertEquals(96, layout.descriptorBytes)
-    assertEquals(layout.levelBytes, layout.descriptorBytes)
+    assertEquals(16, layout.faceBytes)
+    assertEquals(96, layout.levelBytes)
   }
 
   @Test(expected = IllegalArgumentException::class)
