@@ -37,7 +37,7 @@ open class FilamentWallpaperService : WallpaperService() {
     // Android invalidates the surface on its callback thread before the render thread detaches it.
     @Volatile
     private var surfaceGeneration: Int = 0
-    private var attachedGeneration: Int? = null
+    private var attachedSurface: WallpaperSurface? = null
     private var lastSurface: WallpaperSurface? = null
     private val motionClock: FilamentEarthMotionClock = FilamentEarthMotionClock()
     private var renderer: FilamentEarthRenderer? = null
@@ -49,7 +49,7 @@ open class FilamentWallpaperService : WallpaperService() {
     private var isVisible = false
     private val releaseHiddenSurface: Runnable = Runnable releaseSurface@{
       if (!isVisible) {
-        attachedGeneration = null
+        attachedSurface = null
         detachSurface()
       }
       return@releaseSurface
@@ -97,7 +97,7 @@ open class FilamentWallpaperService : WallpaperService() {
       clearSurfaceFrameRate(holder.surface)
       renderHandler.post destroySurface@{
         lastSurface = null
-        attachedGeneration = null
+        attachedSurface = null
         renderHandler.removeCallbacks(releaseHiddenSurface)
         stopFrameLoop()
         detachSurface()
@@ -109,14 +109,14 @@ open class FilamentWallpaperService : WallpaperService() {
     override fun onVisibilityChanged(visible: Boolean) {
       super.onVisibilityChanged(visible)
       renderHandler.post changeVisibility@{
-        renderHandler.removeCallbacks(releaseHiddenSurface)
-        renderHandler.removeCallbacks(releaseHiddenRenderer)
         isVisible = visible
         renderer?.setPaused(!visible)
         if (visible) {
+          renderHandler.removeCallbacks(releaseHiddenSurface)
+          renderHandler.removeCallbacks(releaseHiddenRenderer)
           frameFailed = false
           val surface: WallpaperSurface? = lastSurface
-          if (attachedGeneration == null && surface != null) {
+          if (surface != null && attachedSurface !== surface) {
             updateSurface(surface)
           }
         } else {
@@ -156,31 +156,28 @@ open class FilamentWallpaperService : WallpaperService() {
 
     private fun updateSurface(state: WallpaperSurface) {
       val surface: Surface = state.surface
-      if (isDestroyed || state.generation != surfaceGeneration || !surface.isValid) {
+      if (isDestroyed || !isVisible || state.generation != surfaceGeneration || !surface.isValid) {
         return
       }
       frameFailed = false
       val currentRenderer: FilamentEarthRenderer = ensureRenderer(state.preview) ?: return
       if (state.generation != surfaceGeneration || !surface.isValid) {
-        scheduleHiddenRelease()
         return
       }
       try {
         currentRenderer.attachSurface(surface)
         currentRenderer.resize(state.width, state.height)
         setSurfaceFrameRate(surface, TARGET_FPS.toFloat())
-        attachedGeneration = state.generation
+        attachedSurface = state
       } catch (throwable: Throwable) {
         Log.e(TAG, "Failed to attach Filament surface", throwable)
-        attachedGeneration = null
+        attachedSurface = null
         stopFrameLoop()
         detachSurface()
-        scheduleHiddenRelease()
         return
       }
       renderOnce()
       updateFrameLoop()
-      scheduleHiddenRelease()
     }
 
     private fun ensureRenderer(preview: Boolean): FilamentEarthRenderer? {
@@ -197,7 +194,7 @@ open class FilamentWallpaperService : WallpaperService() {
             userLocation = userLocationEarth,
             motionClock = motionClock
           )
-        newRenderer.setPaused(!isVisible)
+        newRenderer.setPaused(paused = false)
         renderer = newRenderer
         refreshRegistration.updateVisibility(isVisible)
         newRenderer
@@ -319,13 +316,13 @@ open class FilamentWallpaperService : WallpaperService() {
 
     private fun canRender(): Boolean =
       !isDestroyed && !frameFailed && !waitForCachedWeather &&
-        attachedGeneration == surfaceGeneration && isVisible && renderer != null
+        attachedSurface?.generation == surfaceGeneration && isVisible && renderer != null
 
     private fun scheduleHiddenRelease() {
       if (isVisible || renderer == null) {
         return
       }
-      if (attachedGeneration != null && !renderHandler.hasCallbacks(releaseHiddenSurface)) {
+      if (attachedSurface != null && !renderHandler.hasCallbacks(releaseHiddenSurface)) {
         renderHandler.postDelayed(releaseHiddenSurface, HIDDEN_SURFACE_DELAY_MILLIS)
       }
       if (!renderHandler.hasCallbacks(releaseHiddenRenderer)) {
@@ -336,7 +333,7 @@ open class FilamentWallpaperService : WallpaperService() {
     private fun destroyRenderer() {
       val currentRenderer: FilamentEarthRenderer = renderer ?: return
       renderer = null
-      attachedGeneration = null
+      attachedSurface = null
       loadedRevision = null
       try {
         currentRenderer.destroy()
@@ -371,7 +368,7 @@ open class FilamentWallpaperService : WallpaperService() {
   companion object {
     private const val CLEAR_SURFACE_FRAME_RATE: Float = 0.0f
     private const val HIDDEN_SURFACE_DELAY_MILLIS: Long = 200L
-    private const val HIDDEN_RENDERER_DELAY_MILLIS: Long = 30_000L
+    private const val HIDDEN_RENDERER_DELAY_MILLIS: Long = 8_000L
     private const val MILLIS_PER_SECOND: Long = 1000L
     private const val TAG: String = "FilamentWallpaper"
     private const val TARGET_FPS: Int = 18
