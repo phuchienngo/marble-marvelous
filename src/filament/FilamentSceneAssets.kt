@@ -16,12 +16,14 @@ internal class FilamentSceneAssets private constructor(
   val earthMaterial: Material,
   val cloudMaterial: Material,
   val starsMaterial: Material,
+  val starsVertices: VertexBuffer,
   val starsIndices: IndexBuffer,
   val skybox: Skybox
 ) {
   fun destroy(engine: Engine) {
     engine.destroySkybox(skybox)
     engine.destroyIndexBuffer(starsIndices)
+    engine.destroyVertexBuffer(starsVertices)
     engine.destroyMaterial(starsMaterial)
     engine.destroyMaterial(cloudMaterial)
     engine.destroyMaterial(earthMaterial)
@@ -48,6 +50,7 @@ internal class FilamentSceneAssets private constructor(
           earthMaterial = material(FilamentEarthMaterial.ASSET_PATH),
           cloudMaterial = material(FilamentEarthMaterial.CLOUD_SHELL_ASSET_PATH),
           starsMaterial = material(FilamentStars.MATERIAL_ASSET_PATH),
+          starsVertices = FilamentStars.createVertexBuffer(engine, cleanup),
           starsIndices = FilamentStars.createIndexBuffer(engine, cleanup),
           skybox = cleanup.own(Skybox.Builder().color(0.0f, 0.0f, 0.012f, 1.0f).build(engine), engine::destroySkybox)
         )

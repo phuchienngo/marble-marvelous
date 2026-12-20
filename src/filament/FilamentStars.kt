@@ -8,7 +8,6 @@ import com.google.android.filament.Material
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.RenderableManager
 import com.google.android.filament.VertexBuffer
-import com.phuchienngo.marblemarvelous.math.Vec3
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
@@ -18,63 +17,12 @@ import kotlin.random.Random
 
 internal class FilamentStars private constructor(
   val entity: Int,
-  private val materialInstance: MaterialInstance,
-  private val vertexBuffer: VertexBuffer,
-  private val seeds: List<StarSeed>
+  private val materialInstance: MaterialInstance
 ) {
-  // Interleaved position + color + custom0 (twinkle params) vertex data. Rebuilt
-  // only when the camera changes; the twinkle itself runs in the shader.
-  private val vertices: FloatArray =
-    FloatArray(STAR_COUNT * VERTICES_PER_STAR * FLOATS_PER_VERTEX)
-  private val uploadBuffer: FloatBuffer =
-    ByteBuffer
-      .allocateDirect(vertices.size * FLOAT_BYTES)
-      .order(ByteOrder.nativeOrder())
-      .asFloatBuffer()
-
-  /**
-   * Rebuilds the camera-facing star quads (position + base color + per-star
-   * twinkle params) and uploads them. Only needed when the camera changes.
-   */
-  fun update(
-    engine: Engine,
-    cameraPosition: Vec3,
-    cameraTarget: Vec3,
-    cameraUp: Vec3,
-    aspectRatio: Float,
-    verticalFovDegrees: Float
-  ) {
-    val forward: Vec3 =
-      cameraTarget
-        .add(cameraPosition.scale(-1.0f))
-        .normalized()
-    val right: Vec3 = forward.cross(cameraUp).normalized()
-    val up: Vec3 = right.cross(forward).normalized()
-    val distance: Float = STAR_PLANE_DISTANCE
+  fun resize(aspectRatio: Float, verticalFovDegrees: Float) {
     val halfHeight: Float =
-      (tan(Math.toRadians((verticalFovDegrees * 0.5f).toDouble())) * distance).toFloat()
-    val halfWidth: Float = halfHeight * aspectRatio
-    val center: Vec3 = cameraPosition.add(forward.scale(distance))
-    var offset = 0
-    for (seed in seeds) {
-      val starCenter: Vec3 =
-        center
-          .add(right.scale(seed.x * halfWidth * STAR_PLANE_FILL))
-          .add(up.scale(seed.y * halfHeight * STAR_PLANE_FILL))
-      val size: Float = seed.size
-      offset =
-        writeVertex(vertices, offset, starCenter.add(right.scale(-size)).add(up.scale(-size)), seed)
-      offset =
-        writeVertex(vertices, offset, starCenter.add(right.scale(size)).add(up.scale(-size)), seed)
-      offset =
-        writeVertex(vertices, offset, starCenter.add(right.scale(size)).add(up.scale(size)), seed)
-      offset =
-        writeVertex(vertices, offset, starCenter.add(right.scale(-size)).add(up.scale(size)), seed)
-    }
-    uploadBuffer.clear()
-    uploadBuffer.put(vertices)
-    uploadBuffer.flip()
-    vertexBuffer.setBufferAt(engine, VERTEX_BUFFER_INDEX, uploadBuffer)
+      (tan(Math.toRadians((verticalFovDegrees * 0.5f).toDouble())) * STAR_PLANE_DISTANCE).toFloat()
+    materialInstance.setParameter(HALF_EXTENT_PARAM, halfHeight * aspectRatio, halfHeight)
   }
 
   /**
@@ -91,20 +39,8 @@ internal class FilamentStars private constructor(
   ) {
     engine.destroyEntity(entity)
     entityManager.destroy(entity)
-    engine.destroyVertexBuffer(vertexBuffer)
     engine.destroyMaterialInstance(materialInstance)
   }
-
-  private data class StarSeed(
-    val x: Float,
-    val y: Float,
-    val size: Float,
-    val brightness: Float,
-    val opacity: Float,
-    val twinklePhase: Float,
-    val twinkleSpeed: Float,
-    val twinkleAmount: Float
-  )
 
   companion object {
     @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
@@ -112,39 +48,11 @@ internal class FilamentStars private constructor(
       engine: Engine,
       entityManager: EntityManager,
       material: Material,
+      vertexBuffer: VertexBuffer,
       indexBuffer: IndexBuffer,
       cleanup: FailureCleanupStack
     ): FilamentStars {
       val materialInstance: MaterialInstance = cleanup.own(material.createInstance(), engine::destroyMaterialInstance)
-      val vertexBuffer: VertexBuffer = cleanup.own(
-        VertexBuffer
-          .Builder()
-          .bufferCount(VERTEX_BUFFER_COUNT)
-          .vertexCount(STAR_COUNT * VERTICES_PER_STAR)
-          .attribute(
-            VertexBuffer.VertexAttribute.POSITION,
-            VERTEX_BUFFER_INDEX,
-            VertexBuffer.AttributeType.FLOAT3,
-            POSITION_OFFSET_BYTES,
-            VERTEX_STRIDE_BYTES
-          )
-          .attribute(
-            VertexBuffer.VertexAttribute.COLOR,
-            VERTEX_BUFFER_INDEX,
-            VertexBuffer.AttributeType.FLOAT4,
-            COLOR_OFFSET_BYTES,
-            VERTEX_STRIDE_BYTES
-          )
-          .attribute(
-            VertexBuffer.VertexAttribute.CUSTOM0,
-            VERTEX_BUFFER_INDEX,
-            VertexBuffer.AttributeType.FLOAT4,
-            CUSTOM0_OFFSET_BYTES,
-            VERTEX_STRIDE_BYTES
-          )
-          .build(engine),
-        engine::destroyVertexBuffer
-      )
       val entity: Int = cleanup.own(entityManager.create(), entityManager::destroy)
       RenderableManager
         .Builder(RENDERABLE_COUNT)
@@ -172,12 +80,41 @@ internal class FilamentStars private constructor(
         .receiveShadows(false)
         .build(engine, entity)
       cleanup.own(entity, engine::destroyEntity)
-      return FilamentStars(
-        entity = entity,
-        materialInstance = materialInstance,
-        vertexBuffer = vertexBuffer,
-        seeds = createSeeds()
+      return FilamentStars(entity, materialInstance)
+    }
+
+    fun createVertexBuffer(engine: Engine, cleanup: FailureCleanupStack): VertexBuffer {
+      val vertexBuffer: VertexBuffer = cleanup.own(
+        VertexBuffer
+          .Builder()
+          .bufferCount(VERTEX_BUFFER_COUNT)
+          .vertexCount(STAR_COUNT * VERTICES_PER_STAR)
+          .attribute(
+            VertexBuffer.VertexAttribute.POSITION,
+            VERTEX_BUFFER_INDEX,
+            VertexBuffer.AttributeType.FLOAT3,
+            POSITION_OFFSET_BYTES,
+            VERTEX_STRIDE_BYTES
+          )
+          .attribute(
+            VertexBuffer.VertexAttribute.COLOR,
+            VERTEX_BUFFER_INDEX,
+            VertexBuffer.AttributeType.FLOAT2,
+            COLOR_OFFSET_BYTES,
+            VERTEX_STRIDE_BYTES
+          )
+          .attribute(
+            VertexBuffer.VertexAttribute.CUSTOM0,
+            VERTEX_BUFFER_INDEX,
+            VertexBuffer.AttributeType.FLOAT3,
+            CUSTOM0_OFFSET_BYTES,
+            VERTEX_STRIDE_BYTES
+          )
+          .build(engine),
+        engine::destroyVertexBuffer
       )
+      vertexBuffer.setBufferAt(engine, VERTEX_BUFFER_INDEX, createVertices())
+      return vertexBuffer
     }
 
     fun createIndexBuffer(engine: Engine, cleanup: FailureCleanupStack): IndexBuffer {
@@ -193,26 +130,30 @@ internal class FilamentStars private constructor(
       return buffer
     }
 
-    private fun createSeeds(): List<StarSeed> {
+    private fun createVertices(): FloatBuffer {
+      val buffer: FloatBuffer =
+        ByteBuffer
+          .allocateDirect(STAR_COUNT * VERTICES_PER_STAR * VERTEX_STRIDE_BYTES)
+          .order(ByteOrder.nativeOrder())
+          .asFloatBuffer()
       val random: Random = Random(STAR_SEED)
-      val seeds: MutableList<StarSeed> = ArrayList(STAR_COUNT)
-      var starIndex = 0
-      while (starIndex < STAR_COUNT) {
-        seeds.add(
-          StarSeed(
-            x = random.nextFloat() * 2.0f - 1.0f,
-            y = random.nextFloat() * 2.0f - 1.0f,
-            size = STAR_MIN_SIZE + random.nextFloat() * (STAR_MAX_SIZE - STAR_MIN_SIZE),
-            brightness = STAR_MIN_BRIGHTNESS + random.nextFloat() * (STAR_MAX_BRIGHTNESS - STAR_MIN_BRIGHTNESS),
-            opacity = STAR_MIN_OPACITY + random.nextFloat() * (STAR_MAX_OPACITY - STAR_MIN_OPACITY),
-            twinklePhase = random.nextFloat() * TWO_PI,
-            twinkleSpeed = TWINKLE_SPEED_MIN + random.nextFloat() * (TWINKLE_SPEED_MAX - TWINKLE_SPEED_MIN),
-            twinkleAmount = TWINKLE_AMOUNT_MIN + random.nextFloat() * (TWINKLE_AMOUNT_MAX - TWINKLE_AMOUNT_MIN)
-          )
-        )
-        starIndex++
+      for (starIndex in 0 until STAR_COUNT) {
+        val x: Float = random.nextFloat() * 2.0f - 1.0f
+        val y: Float = random.nextFloat() * 2.0f - 1.0f
+        val size: Float = STAR_MIN_SIZE + random.nextFloat() * (STAR_MAX_SIZE - STAR_MIN_SIZE)
+        val brightness: Float = STAR_MIN_BRIGHTNESS + random.nextFloat() * (STAR_MAX_BRIGHTNESS - STAR_MIN_BRIGHTNESS)
+        val opacity: Float = STAR_MIN_OPACITY + random.nextFloat() * (STAR_MAX_OPACITY - STAR_MIN_OPACITY)
+        val twinklePhase: Float = random.nextFloat() * TWO_PI
+        val twinkleSpeed: Float = TWINKLE_SPEED_MIN + random.nextFloat() * (TWINKLE_SPEED_MAX - TWINKLE_SPEED_MIN)
+        val twinkleAmount: Float = TWINKLE_AMOUNT_MIN + random.nextFloat() * (TWINKLE_AMOUNT_MAX - TWINKLE_AMOUNT_MIN)
+        for (corner in 0 until VERTICES_PER_STAR) {
+          buffer.put(x).put(y).put(size)
+          buffer.put(brightness).put(opacity)
+          buffer.put(twinklePhase).put(twinkleSpeed).put(twinkleAmount)
+        }
       }
-      return seeds
+      buffer.flip()
+      return buffer
     }
 
     private fun createIndices(): ShortArray {
@@ -230,26 +171,6 @@ internal class FilamentStars private constructor(
       return indices
     }
 
-    private fun writeVertex(
-      vertices: FloatArray,
-      startOffset: Int,
-      position: Vec3,
-      seed: StarSeed
-    ): Int {
-      vertices[startOffset] = position.x
-      vertices[startOffset + 1] = position.y
-      vertices[startOffset + 2] = position.z
-      vertices[startOffset + 3] = seed.brightness
-      vertices[startOffset + 4] = seed.brightness
-      vertices[startOffset + 5] = seed.brightness
-      vertices[startOffset + 6] = seed.opacity
-      vertices[startOffset + 7] = seed.twinklePhase
-      vertices[startOffset + 8] = seed.twinkleSpeed
-      vertices[startOffset + 9] = seed.twinkleAmount
-      vertices[startOffset + 10] = 0.0f
-      return startOffset + FLOATS_PER_VERTEX
-    }
-
     private fun directShortBuffer(values: ShortArray): ShortBuffer {
       val buffer: ShortBuffer =
         ByteBuffer
@@ -262,9 +183,10 @@ internal class FilamentStars private constructor(
     }
 
     private const val COLOR_OFFSET_BYTES: Int = 12
-    private const val CUSTOM0_OFFSET_BYTES: Int = 28
+    private const val CUSTOM0_OFFSET_BYTES: Int = 20
     private const val FLOAT_BYTES: Int = 4
-    private const val FLOATS_PER_VERTEX: Int = 11
+    private const val FLOATS_PER_VERTEX: Int = 8
+    private const val HALF_EXTENT_PARAM: String = "halfExtent"
     private const val INDICES_PER_STAR: Int = 6
     const val MATERIAL_ASSET_PATH: String = "filament/stars.filamat"
     private const val POSITION_OFFSET_BYTES: Int = 0
@@ -279,7 +201,6 @@ internal class FilamentStars private constructor(
     private const val STAR_MIN_OPACITY: Float = 0.16f
     private const val STAR_MIN_SIZE: Float = 0.0035f
     private const val STAR_PLANE_DISTANCE: Float = 18.0f
-    private const val STAR_PLANE_FILL: Float = 0.96f
     private const val STAR_SEED: Int = 1701
     private const val TIME_PARAM: String = "time"
     private const val TWO_PI: Float = 6.2831855f

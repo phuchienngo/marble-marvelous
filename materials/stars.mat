@@ -9,7 +9,8 @@ material {
     { name : twinkle }
   ],
   parameters : [
-    { type : float, name : time }
+    { type : float, name : time },
+    { type : float2, name : halfExtent, precision : high }
   ],
   blending : transparent,
   culling : none,
@@ -29,6 +30,17 @@ material {
 
 vertex {
   void materialVertex(inout MaterialVertexInputs material) {
+    // Vertex data stores normalized star centers and quad size. The index
+    // buffer addresses four consecutive corners for each star.
+    highp float3 star = getPosition().xyz;
+    int corner = getVertexIndex() & 3;
+    highp float2 offset = float2(
+        corner == 1 || corner == 2 ? star.z : -star.z,
+        corner >= 2 ? star.z : -star.z
+    );
+    highp float2 position = star.xy * materialParams.halfExtent * 0.96 + offset;
+    material.worldPosition = getWorldFromViewMatrix() * float4(position, -18.0, 1.0);
+    material.color = float4(material.color.rrr, material.color.g);
     material.twinkle = getCustom0();
   }
 }

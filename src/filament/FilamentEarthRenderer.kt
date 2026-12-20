@@ -49,8 +49,6 @@ internal class FilamentEarthRenderer(
   private val cloudMaterialInstance: MaterialInstance
   private val earthTextures: FilamentEarthTextures
   private val stars: FilamentStars
-  private var cameraAspectRatio: Float = 1.0f
-  private var cameraVerticalFovDegrees: Float = CAMERA_FOV_DEGREES
   private var cameraNeedsUpdate: Boolean = true
   private var lastDateSampleMillis: Long = 0L
   private var cachedUtcDayRatio: Float = 0.0f
@@ -118,7 +116,14 @@ internal class FilamentEarthRenderer(
       val transformManager: TransformManager = engine.transformManager
       transformManager.setTransform(transformManager.getInstance(cloudEntity), cloudTransform)
 
-      stars = FilamentStars.create(engine, entityManager, assets.starsMaterial, assets.starsIndices, cleanupStack)
+      stars = FilamentStars.create(
+        engine = engine,
+        entityManager = entityManager,
+        material = assets.starsMaterial,
+        vertexBuffer = assets.starsVertices,
+        indexBuffer = assets.starsIndices,
+        cleanup = cleanupStack
+      )
       scene.addEntity(stars.entity)
       cleanupStack.register removeStars@{
         scene.removeEntity(stars.entity)
@@ -166,8 +171,6 @@ internal class FilamentEarthRenderer(
       } else {
         minSideFov
       }
-    cameraAspectRatio = aspectRatio.toFloat()
-    cameraVerticalFovDegrees = verticalFov
     camera.setProjection(
       verticalFov.toDouble(),
       aspectRatio,
@@ -175,6 +178,7 @@ internal class FilamentEarthRenderer(
       CAMERA_FAR,
       Camera.Fov.VERTICAL
     )
+    stars.resize(aspectRatio.toFloat(), verticalFov)
     cameraNeedsUpdate = true
     updateCameraIfNeeded()
   }
@@ -358,14 +362,6 @@ internal class FilamentEarthRenderer(
       CAMERA_UP.x.toDouble(),
       CAMERA_UP.y.toDouble(),
       CAMERA_UP.z.toDouble()
-    )
-    stars.update(
-      engine = engine,
-      cameraPosition = cameraPosition,
-      cameraTarget = surface,
-      cameraUp = CAMERA_UP,
-      aspectRatio = cameraAspectRatio,
-      verticalFovDegrees = cameraVerticalFovDegrees
     )
   }
 
