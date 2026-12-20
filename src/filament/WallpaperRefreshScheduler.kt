@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.phuchienngo.marblemarvelous.space.AuroraActivityProvider
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
-import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,17 +15,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
-import javax.inject.Inject
-import javax.inject.Singleton
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.minutes
 
 /** One independent poller per feed, shared across all visible engines. */
-@Singleton
-internal class WallpaperRefreshScheduler
-@Inject
-constructor(
-  @param:ApplicationContext private val context: Context,
+internal class WallpaperRefreshScheduler(
+  private val context: Context,
   private val nasaClouds: NasaClouds,
   private val auroraActivityProvider: AuroraActivityProvider
 ) {

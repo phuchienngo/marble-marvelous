@@ -21,11 +21,8 @@ maven.install(
     artifacts = [
         "ar.com.hjg:pngj:2.1.0",
         "com.google.android.filament:filament-android:1.72.0",
-        "com.google.dagger:dagger:2.60",
-        "com.google.dagger:dagger-compiler:2.60",
-        "com.google.dagger:hilt-android:2.60",
-        "com.google.dagger:hilt-android-compiler:2.60",
-        "com.google.dagger:hilt-core:2.60",
+        "com.google.guava:failureaccess:1.0.3",
+        "org.jetbrains.kotlin:kotlin-stdlib:2.3.21",
         "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
         "org.tukaani:xz:1.13",
         "junit:junit:4.13.2",

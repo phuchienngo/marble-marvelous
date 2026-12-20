@@ -1,6 +1,6 @@
 load("@rules_android//android:rules.bzl", "android_binary")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
-load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain", "kt_ksp_plugin")
+load("@rules_kotlin//kotlin:core.bzl", "define_kt_toolchain")
 load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -22,31 +22,15 @@ define_kt_toolchain(
     language_version = "2.4",
 )
 
-kt_ksp_plugin(
-    name = "hilt_ksp",
-    generates_java = True,
-    processor_class = "dagger.hilt.processor.internal.root.HiltProcessor",
-    deps = [
-        "@maven//:com_google_dagger_dagger",
-        "@maven//:com_google_dagger_dagger_compiler",
-        "@maven//:com_google_dagger_hilt_android_compiler",
-        "@maven//:com_google_dagger_hilt_core",
-    ],
-)
-
 kt_android_library(
     name = "app_lib",
     srcs = glob(["src/**/*.kt"]),
     custom_package = "com.phuchienngo.marblemarvelous",
     manifest = "LibraryManifest.xml",
-    plugins = [":hilt_ksp"],
     resource_files = glob(["res/**"]),
     deps = [
         "@maven//:ar_com_hjg_pngj",
         "@maven//:com_google_android_filament_filament_android",
-        "@maven//:com_google_dagger_dagger",
-        "@maven//:com_google_dagger_hilt_android",
-        "@maven//:com_google_dagger_hilt_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@maven//:org_tukaani_xz",
     ],

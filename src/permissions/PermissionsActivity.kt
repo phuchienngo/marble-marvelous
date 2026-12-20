@@ -8,12 +8,8 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.phuchienngo.marblemarvelous.MarbleApplication
 import com.phuchienngo.marblemarvelous.R
-import com.phuchienngo.marblemarvelous.location.UserLocationEarth
-import dagger.hilt.EntryPoint
-import dagger.hilt.InstallIn
-import dagger.hilt.android.EntryPointAccessors
-import dagger.hilt.components.SingletonComponent
 
 class PermissionsActivity : Activity() {
   private lateinit var location: Button
@@ -76,10 +72,8 @@ class PermissionsActivity : Activity() {
     location.isEnabled = !granted
     if (granted) {
       // Capture an available fix while the settings activity has foreground access.
-      EntryPointAccessors
-        .fromApplication(this, LocationEntryPoint::class.java)
-        .userLocationEarth()
-        .lastKnown()
+      val app: MarbleApplication = application as MarbleApplication
+      app.userLocationEarth.lastKnown()
       location.setText(R.string.location_enabled)
     } else {
       location.setText(R.string.permission_location)
@@ -88,11 +82,5 @@ class PermissionsActivity : Activity() {
 
   private companion object {
     const val PERMISSION_REQUEST_CODE: Int = 1
-  }
-
-  @EntryPoint
-  @InstallIn(SingletonComponent::class)
-  interface LocationEntryPoint {
-    fun userLocationEarth(): UserLocationEarth
   }
 }

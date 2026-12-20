@@ -5,18 +5,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.net.URI
-import javax.inject.Inject
-import javax.inject.Singleton
 import javax.net.ssl.HttpsURLConnection
 
 /**
  * Fetches the NOAA SWPC planetary Kp index and maps it to a 0..1 aurora
  * activity level used to drive the aurora curtain in the earth shader.
  */
-@Singleton
-internal class AuroraActivityProvider
-@Inject
-constructor() {
+internal class AuroraActivityProvider {
   suspend fun currentActivity(): Float? =
     withContext(Dispatchers.IO) fetch@{
       var connection: HttpsURLConnection? = null

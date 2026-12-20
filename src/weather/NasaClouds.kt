@@ -28,8 +28,6 @@ import java.time.ZoneOffset
 import java.util.BitSet
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
-import javax.inject.Inject
-import javax.inject.Singleton
 import javax.net.ssl.HttpsURLConnection
 import kotlin.coroutines.CoroutineContext
 import kotlin.math.asin
@@ -44,10 +42,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 /** Builds one cache containing all six R8 cloud faces from NASA GIBS MODIS imagery. */
-@Singleton
-internal class NasaClouds
-@Inject
-constructor() {
+internal class NasaClouds {
   private val generationMutex: Mutex = Mutex()
 
   @Volatile

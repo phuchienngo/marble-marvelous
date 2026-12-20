@@ -8,18 +8,12 @@ import android.location.LocationManager
 import android.util.Log
 import com.phuchienngo.marblemarvelous.R
 import com.phuchienngo.marblemarvelous.permissions.LocationPermissions
-import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.BufferedReader
 import java.util.Locale
 import java.util.TimeZone
-import javax.inject.Inject
-import javax.inject.Singleton
 
-@Singleton
-class UserLocationEarth
-@Inject
-constructor(
-  @param:ApplicationContext private val context: Context
+internal class UserLocationEarth(
+  private val context: Context
 ) {
   private val locationManager: LocationManager =
     context.getSystemService("location") as LocationManager

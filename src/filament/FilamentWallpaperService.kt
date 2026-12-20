@@ -6,9 +6,8 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceHolder
+import com.phuchienngo.marblemarvelous.MarbleApplication
 import com.phuchienngo.marblemarvelous.location.UserLocationEarth
-import dagger.hilt.android.AndroidEntryPoint
-import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -17,19 +16,18 @@ import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
-@AndroidEntryPoint(WallpaperService::class)
-open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
+open class FilamentWallpaperService : WallpaperService() {
   internal open val style: EarthStyle = EarthStyle.SEASONAL
 
-  @Inject
-  internal lateinit var refreshScheduler: WallpaperRefreshScheduler
+  override fun onCreateEngine(): Engine {
+    val app: MarbleApplication = application as MarbleApplication
+    return FilamentWallpaperEngine(app.refreshScheduler, app.userLocationEarth)
+  }
 
-  @Inject
-  internal lateinit var userLocationEarth: UserLocationEarth
-
-  override fun onCreateEngine(): Engine = FilamentWallpaperEngine()
-
-  private inner class FilamentWallpaperEngine :
+  private inner class FilamentWallpaperEngine(
+    private val refreshScheduler: WallpaperRefreshScheduler,
+    private val userLocationEarth: UserLocationEarth
+  ) :
     Engine(),
     Choreographer.FrameCallback {
     private val renderHandler: Handler = FilamentRuntime.renderHandler

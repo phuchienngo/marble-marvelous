@@ -9,7 +9,7 @@ are here" location marker.
 ## Current State
 
 - Kotlin Android app with a direct Filament live-wallpaper renderer.
-- App-scoped dependencies are managed by Hilt.
+- The application owns the shared location provider and refresh scheduler.
 - Networking runs directly on `Dispatchers.IO` through Android HTTPS connections.
 - NOAA and bundled country data use small format-specific parsers.
 - Date/time math uses `java.time`.
@@ -116,14 +116,13 @@ bazel test //:app_test
 | Filament | **1.72.0** |
 | Kotlin Coroutines | **1.11.0** |
 | HTTP | Android `HttpsURLConnection` on `Dispatchers.IO` |
-| Hilt (Dagger) | **2.60** |
 
 Application id and package: `com.phuchienngo.marblemarvelous`.
 
 ## Architecture
 
-- `MarbleApplication.kt` is the `@HiltAndroidApp` entry point and extends the
-  KSP-generated `Hilt_MarbleApplication` base.
+- `MarbleApplication.kt` provides the application-scoped objects used by the
+  wallpaper services and the location settings screen.
 - `filament/FilamentWallpaperService.kt` is an `@AndroidEntryPoint` and hosts the
   live wallpaper service; it drives the Choreographer frame loop and gates
   the aurora/cloud refresh coroutines on wallpaper visibility.
