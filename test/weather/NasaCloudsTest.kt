@@ -290,12 +290,16 @@ class NasaCloudsTest {
 
   @Test
   fun mergeKeepsFirstObservationAndOnlyFillsMissingPixels() {
-    val encodedClouds: ByteArray = byteArrayOf(0, EXISTING_CLOUD_ENCODED, 0)
+    val observations: NasaClouds.CloudObservationMerge = mergeWithCommittedObservation()
+    val encodedClouds: NasaCloudCoverage = observations.coverage
     val nasaPixels: IntArray =
       intArrayOf(FULL_CLOUD_COLOR, MEDIUM_CLOUD_COLOR, TRANSPARENT_NO_DATA)
 
-    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(ByteBuffer.wrap(encodedClouds))
-    observations.mergeRow(nasaPixels, rowOffset = 0)
+    assertTrue(observations.readImage nextImage@{ _: () -> Unit ->
+      observations.mergeRow(nasaPixels, rowOffset = 0)
+      assertEquals(NO_DATA_ENCODED, encodedClouds[0])
+      return@nextImage true
+    })
 
     assertEquals(1, observations.commit())
     assertEquals(FULL_CLOUD_ENCODED, encodedClouds[0])
@@ -305,21 +309,20 @@ class NasaCloudsTest {
 
   @Test
   fun discardsAnIncompleteObservationBeforeTryingTheNextImage() {
-    val cloud: ByteArray = byteArrayOf(0, EXISTING_CLOUD_ENCODED, 0)
-    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(ByteBuffer.wrap(cloud))
+    val cloud: NasaCloudCoverage = coverageOf(0, 0, 0)
+    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(cloud, File(createCacheDirectory(), "pending"))
     assertFalse(observations.readImage incomplete@{ _: () -> Unit ->
       observations.mergeRow(intArrayOf(FULL_CLOUD_COLOR), rowOffset = 0)
       return@incomplete false
     })
-    assertEquals(listOf(NO_DATA_ENCODED, EXISTING_CLOUD_ENCODED, NO_DATA_ENCODED), cloud.toList())
+    assertEquals(NO_DATA_ENCODED, cloud[0])
     assertEquals(0, observations.commit())
   }
 
   @Test
   fun retriesAnImageWithoutErasingCommittedObservations() {
-    val cloud: ByteBuffer = ByteBuffer.allocateDirect(3)
-    cloud.put(1, EXISTING_CLOUD_ENCODED)
-    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(cloud)
+    val observations: NasaClouds.CloudObservationMerge = mergeWithCommittedObservation()
+    val cloud: NasaCloudCoverage = observations.coverage
     assertTrue(observations.readImage fallback@{ rewind: () -> Unit ->
       observations.mergeRow(intArrayOf(FULL_CLOUD_COLOR), rowOffset = 0)
       rewind()
@@ -327,9 +330,20 @@ class NasaCloudsTest {
       return@fallback true
     })
     assertEquals(1, observations.commit())
-    assertEquals(NO_DATA_ENCODED, cloud.get(0))
-    assertEquals(EXISTING_CLOUD_ENCODED, cloud.get(1))
-    assertEquals(FULL_CLOUD_ENCODED, cloud.get(2))
+    assertEquals(NO_DATA_ENCODED, cloud[0])
+    assertEquals(EXISTING_CLOUD_ENCODED, cloud[1])
+    assertEquals(FULL_CLOUD_ENCODED, cloud[2])
+  }
+
+  private fun mergeWithCommittedObservation(): NasaClouds.CloudObservationMerge {
+    val observations: NasaClouds.CloudObservationMerge =
+      NasaClouds.CloudObservationMerge(coverageOf(0, 0, 0), File(createCacheDirectory(), "pending"))
+    assertTrue(observations.readImage firstImage@{ _: () -> Unit ->
+      observations.mergeRow(intArrayOf(0xFF0000FF.toInt()), rowOffset = 1)
+      return@firstImage true
+    })
+    assertEquals(1, observations.commit())
+    return observations
   }
 
   @Test
@@ -348,17 +362,9 @@ class NasaCloudsTest {
 
   @Test
   fun fillsRemainingSwathGapsFromNearestObservedPixels() {
-    val encodedClouds: ByteArray =
-      byteArrayOf(
-        0,
-        LOW_CLOUD_ENCODED,
-        0,
-        0,
-        0,
-        FULL_CLOUD_ENCODED
-      )
+    val encodedClouds: NasaCloudCoverage = coverageOf(0, LOW_CLOUD_ENCODED, 0, 0, 0, FULL_CLOUD_ENCODED)
 
-    assertTrue(NasaClouds.fillMissingPixels(ByteBuffer.wrap(encodedClouds), width = 3, height = 2))
+    assertTrue(NasaClouds.fillMissingPixels(encodedClouds, width = 3, height = 2))
     assertEquals(
       listOf(
         LOW_CLOUD_ENCODED,
@@ -368,8 +374,20 @@ class NasaCloudsTest {
         FULL_CLOUD_ENCODED,
         FULL_CLOUD_ENCODED
       ),
-      encodedClouds.toList()
+      List(encodedClouds.size) observation@{ index: Int ->
+        return@observation encodedClouds[index]
+      }
     )
+  }
+
+  @Test
+  fun fillsMissingRowsFromThePreviousObservationAndLeadingRowsFromTheFirst() {
+    val coverage: NasaCloudCoverage = coverageOf(0, 0, 1, 51, 0, 0, 101, 26, 0, 0)
+    assertTrue(NasaClouds.fillMissingPixels(coverage, width = 2, height = 5))
+    val filled: List<Byte> = List(coverage.size) observation@{ index: Int ->
+      return@observation coverage[index]
+    }
+    assertEquals(listOf<Byte>(1, 51, 1, 51, 1, 51, 101, 26, 101, 26), filled)
   }
 
   @Test
@@ -378,7 +396,7 @@ class NasaCloudsTest {
       NasaClouds.EquirectangularCloudSource(
         width = 4,
         height = 2,
-        encodedClouds = ByteBuffer.wrap(byteArrayOf(11, 21, 31, 41, 51, 61, 71, 81))
+        encodedClouds = coverageOf(11, 21, 31, 41, 51, 61, 71, 81)
       )
 
     assertEquals(26, source.sample(latDeg = 45.0, lonDeg = -135.0))
@@ -391,12 +409,21 @@ class NasaCloudsTest {
       return@encodeObservation (percentage + 1).toByte()
     }
     val source: NasaClouds.EquirectangularCloudSource =
-      NasaClouds.EquirectangularCloudSource(width = observations.size, height = 1, encodedClouds = ByteBuffer.wrap(observations))
+      NasaClouds.EquirectangularCloudSource(width = observations.size, height = 1, encodedClouds = coverageOf(*observations))
 
     for (percentage: Int in observations.indices) {
       val longitude: Double = -180.0 + (percentage + 0.5) * 360.0 / observations.size
       assertEquals((percentage * 255 + 50) / 100, source.sample(latDeg = 0.0, lonDeg = longitude))
     }
+  }
+
+  private fun coverageOf(vararg observations: Byte): NasaCloudCoverage {
+    val coverage: NasaCloudCoverage =
+      NasaCloudCoverage(observations.size, ByteBuffer.allocate(NasaCloudCoverage.storageBytes(observations.size)))
+    for (index: Int in observations.indices) {
+      coverage[index] = observations[index]
+    }
+    return coverage
   }
 
   @Test
