@@ -1,9 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Marvelous Marble</string>
-    <string name="globe_wallpaper_description">Inspired by Apollo 17\'s Blue Marble, view your location from space with satellite cloud data from NASA GIBS.</string>
-    <string name="globe_wallpaper_name">Marvelous Marble</string>
+    <string name="globe_wallpaper_description">Inspired by Apollo 17\'s Blue Marble, see Earth from space with day and night lighting, clouds and auroras.</string>
+    <string name="globe_wallpaper_name">Seasonal Earth</string>
     <string name="google_earth_weather_collection">NASA GIBS, Living Universe</string>
-    <string name="permissions_activity">Write Permissions</string>
-    <string name="permissions_request_message">Preparing location permission request</string>
+    <string name="permissions_activity">Earth settings</string>
+    <string name="style_astronomy">Earth</string>
+    <string name="style_astronomy_detail">Earth Detail</string>
+    <string name="astronomy_description">A full view of Earth with changing day and night lighting.</string>
+    <string name="astronomy_detail_description">A closer view of Earth centered on your location.</string>
+    <string name="preview_unavailable">Wallpaper preview is unavailable.</string>
+    <string name="permission_location">Use my location</string>
+    <string name="location_enabled">Location enabled</string>
+    <string name="location_explanation">Approximate location is shared by all wallpapers in this collection. Without it, Earth uses your time zone or region.</string>
+    <string name="done">Done</string>
 </resources>

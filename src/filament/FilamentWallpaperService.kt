@@ -7,6 +7,7 @@ import android.view.Surface
 import android.view.SurfaceHolder
 import com.phuchienngo.marblemarvelous.location.UserLocationEarth
 import dagger.hilt.android.AndroidEntryPoint
+import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,21 +15,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import javax.inject.Inject
 
 @AndroidEntryPoint(WallpaperService::class)
-class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
+open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
   private val rendererCleanup = FilamentRendererCleanup()
+  internal open val style: EarthStyle = EarthStyle.SEASONAL
 
   @Inject
   internal lateinit var refreshScheduler: WallpaperRefreshScheduler
 
   @Inject
   internal lateinit var userLocationEarth: UserLocationEarth
-
-  override fun onCreate() {
-    super.onCreate()
-  }
 
   override fun onCreateEngine(): Engine = FilamentWallpaperEngine()
 
@@ -37,15 +34,17 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     Choreographer.FrameCallback {
     private var renderer: FilamentEarthRenderer? = null
     private var frameScheduled = false
+    private var frameFailed = false
+    private var loadedRevision: Int? = null
     private var isDestroyed = false
     private var isSurfaceReady = false
     private var isVisible = false
     private val refreshScope: CoroutineScope =
       CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val refreshRegistration =
+    private val refreshRegistration: WallpaperRefreshRegistration =
       WallpaperRefreshRegistration(
-        start = refreshScheduler::start,
-        stop = refreshScheduler::stop
+        start = ::startRefresh,
+        stop = ::stopRefresh
       )
     private var refreshJob: Job? = null
 
@@ -60,14 +59,10 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       attachSurface(holder)
     }
 
-    override fun onSurfaceChanged(
-      holder: SurfaceHolder,
-      format: Int,
-      width: Int,
-      height: Int
-    ) {
+    override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
       super.onSurfaceChanged(holder, format, width, height)
       isSurfaceReady = true
+      frameFailed = false
       val currentRenderer: FilamentEarthRenderer = attachSurface(holder) ?: return
       currentRenderer.resize(width, height)
       setSurfaceFrameRate(holder.surface, TARGET_FPS.toFloat())
@@ -95,7 +90,10 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       super.onVisibilityChanged(visible)
       isVisible = visible
       renderer?.setPaused(!visible)
-      refreshRegistration.updateVisibility(visible)
+      if (visible) {
+        frameFailed = false
+      }
+      refreshRegistration.updateVisibility(visible && renderer != null)
       updateFrameLoop()
     }
 
@@ -113,8 +111,9 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       if (!canRender()) {
         return
       }
-      renderFrame(frameTimeNanos)
-      updateFrameLoop()
+      if (renderFrame(frameTimeNanos)) {
+        updateFrameLoop()
+      }
     }
 
     private fun ensureRenderer(): FilamentEarthRenderer? {
@@ -123,16 +122,17 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
         return existingRenderer
       }
       return try {
-        FilamentEarthRenderer(
-          context = applicationContext,
-          isPreview = isPreview,
-          userLocation = userLocationEarth
-        )
-          .also { newRenderer ->
-            newRenderer.setPaused(!isVisible)
-            renderer = newRenderer
-            startRefresh()
-          }
+        val newRenderer: FilamentEarthRenderer =
+          FilamentEarthRenderer(
+            context = applicationContext,
+            isPreview = isPreview,
+            style = style,
+            userLocation = userLocationEarth
+          )
+        newRenderer.setPaused(!isVisible)
+        renderer = newRenderer
+        refreshRegistration.updateVisibility(isVisible)
+        newRenderer
       } catch (throwable: Throwable) {
         Log.e(TAG, "Failed to create Filament renderer", throwable)
         null
@@ -164,28 +164,28 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       }
     }
 
-    // The hourly clouds+aurora fetch is owned by the shared, app-scoped
-    // WallpaperRefreshScheduler; the engine just observes its results and
-    // applies them to its own renderer. cloudRevision's initial value also
-    // drives the first load of the already-cached clouds, so a fresh engine
-    // doesn't linger on the bundled fallback while the network refresh runs.
     private fun startRefresh() {
-      if (refreshJob != null) {
-        return
-      }
-      refreshJob =
-        refreshScope.launch {
-          launch {
-            refreshScheduler.cloudRevision.collect {
-              reloadCloudMaskAndRender()
-            }
-          }
-          launch {
-            refreshScheduler.auroraActivity.collect { activity ->
-              applyAuroraActivity(activity)
+      refreshJob = refreshScope.launch observers@{
+        if (style == EarthStyle.SEASONAL) {
+          launch clouds@{
+            return@clouds refreshScheduler.cloudRevision.collect revision@{ revision: Int ->
+              if (revision != loadedRevision && reloadCloudMaskAndRender()) {
+                loadedRevision = revision
+              }
+              return@revision
             }
           }
         }
+        return@observers refreshScheduler.auroraActivity.collect activity@{ activity: Float? ->
+          applyAuroraActivity(activity)
+          return@activity
+        }
+      }
+    }
+
+    private fun stopRefresh() {
+      refreshJob?.cancel()
+      refreshJob = null
     }
 
     private fun applyAuroraActivity(activity: Float?) {
@@ -196,20 +196,18 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       renderOnce()
     }
 
-    private suspend fun reloadCloudMaskAndRender() {
-      if (isDestroyed) {
-        return
-      }
-      val currentRenderer: FilamentEarthRenderer = renderer ?: return
-      try {
+    private suspend fun reloadCloudMaskAndRender(): Boolean {
+      val currentRenderer: FilamentEarthRenderer = renderer ?: return false
+      return try {
         if (currentRenderer.reloadCloudMask(applicationContext)) {
           renderOnce()
         }
-      } catch (throwable: Throwable) {
-        if (throwable is CancellationException) {
-          throw throwable
-        }
-        Log.e(TAG, "Failed to reload NASA cloud texture", throwable)
+        true
+      } catch (cancelled: CancellationException) {
+        throw cancelled
+      } catch (failure: Exception) {
+        Log.e(TAG, "Failed to reload NASA cloud texture", failure)
+        false
       }
     }
 
@@ -220,13 +218,14 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       renderFrame(System.nanoTime())
     }
 
-    private fun renderFrame(frameTimeNanos: Long) {
-      try {
-        renderer?.render(frameTimeNanos)
-      } catch (throwable: Throwable) {
-        Log.e(TAG, "Filament frame failed", throwable)
-        stopFrameLoop()
-      }
+    private fun renderFrame(frameTimeNanos: Long): Boolean = try {
+      renderer?.render(frameTimeNanos)
+      true
+    } catch (throwable: Throwable) {
+      Log.e(TAG, "Filament frame failed", throwable)
+      frameFailed = true
+      stopFrameLoop()
+      false
     }
 
     private fun updateFrameLoop() {
@@ -256,7 +255,7 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     }
 
     private fun canRender(): Boolean =
-      !isDestroyed && isSurfaceReady && isVisible && renderer != null
+      !isDestroyed && !frameFailed && isSurfaceReady && isVisible && renderer != null
 
     private fun destroyRenderer() {
       val currentRenderer: FilamentEarthRenderer = renderer ?: return
@@ -267,10 +266,7 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       }
     }
 
-    private fun setSurfaceFrameRate(
-      surface: Surface,
-      frameRate: Float
-    ) {
+    private fun setSurfaceFrameRate(surface: Surface, frameRate: Float) {
       if (!surface.isValid) {
         return
       }
@@ -292,4 +288,12 @@ class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     private const val TARGET_FPS: Int = 18
     private const val FRAME_INTERVAL_MILLIS: Long = MILLIS_PER_SECOND / TARGET_FPS
   }
+}
+
+class AstronomyEarthWallpaperService : FilamentWallpaperService() {
+  internal override val style: EarthStyle = EarthStyle.ASTRONOMY
+}
+
+class AstronomyDetailWallpaperService : FilamentWallpaperService() {
+  internal override val style: EarthStyle = EarthStyle.ASTRONOMY_DETAIL
 }

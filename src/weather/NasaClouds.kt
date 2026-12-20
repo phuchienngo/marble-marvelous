@@ -4,15 +4,21 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.IOException
+import java.io.RandomAccessFile
 import java.net.URI
+import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.time.ZoneOffset
 import javax.inject.Inject
@@ -28,32 +34,44 @@ import kotlin.math.sqrt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
-/** Builds the six cached R8 cloud faces from public NASA GIBS MODIS imagery. */
+/** Builds one cache containing all six R8 cloud faces from NASA GIBS MODIS imagery. */
 @Singleton
 internal class NasaClouds
 @Inject
 constructor() {
   private val generationMutex: Mutex = Mutex()
 
-  suspend fun generateCubeFaces(context: Context): Boolean =
+  @Volatile
+  var cloudRevision: Int = 0
+    private set
+
+  suspend fun generateCubeFaces(context: Context) {
     generationMutex.withLock generationLock@{
-      return@generationLock withContext(Dispatchers.IO) ioContext@{
-        return@ioContext generateCubeFacesOnce(context)
+      withContext(Dispatchers.IO) ioContext@{
+        // Publish before dispatching back. A visibility change can cancel the
+        // caller after disk commit and discard the return value of withContext.
+        if (generateCubeFacesOnce(context)) {
+          cloudRevision++
+        }
+        return@ioContext
       }
+      return@generationLock
     }
+  }
 
   private suspend fun generateCubeFacesOnce(context: Context): Boolean {
-    val encodedClouds: ShortArray = ShortArray(SOURCE_PIXEL_COUNT)
     val observationDate: LocalDate = latestCompleteDate(LocalDate.now(ZoneOffset.UTC))
     if (isCacheCurrent(context.cacheDir, observationDate)) {
       Log.i(TAG, "Reusing complete NASA cloud cache for $observationDate")
       return false
     }
+    val encodedClouds: ShortArray = ShortArray(SOURCE_PIXEL_COUNT)
     var coveredPixels = 0
 
     dates@ for (daysAgo: Long in 0L..MAX_LOOKBACK_DAYS) {
       val date: LocalDate = observationDate.minusDays(daysAgo)
       for (layer: String in CLOUD_LAYERS) {
+        currentCoroutineContext().ensureActive()
         val bitmap: Bitmap = downloadCloudImage(date, layer) ?: continue
         try {
           coveredPixels += mergeCloudBitmap(encodedClouds, bitmap)
@@ -82,22 +100,10 @@ constructor() {
         height = SOURCE_HEIGHT,
         encodedClouds = encodedClouds
       )
-    for (faceIndex: Int in FACES.indices) {
-      val wroteFace: Boolean =
-        writeRawFace(
-          faceIndex = faceIndex,
-          source = source,
-          dest = File(
-            context.cacheDir,
-            FACES[faceIndex] + RAW_FACE_VERSION + RAW_FACE_EXTENSION
-          )
-        )
-      if (!wroteFace) {
-        return false
-      }
+    if (!writeCache(context.cacheDir, observationDate, source)) {
+      return false
     }
     deleteLegacyFaces(context.cacheDir)
-    writeCacheDate(context.cacheDir, observationDate)
     return true
   }
 
@@ -175,29 +181,33 @@ constructor() {
     return newlyCovered
   }
 
-  private fun writeRawFace(
-    faceIndex: Int,
-    source: EquirectangularCloudSource,
-    dest: File
+  private suspend fun writeCache(
+    directory: File,
+    date: LocalDate,
+    source: EquirectangularCloudSource
   ): Boolean {
-    val parent: File = dest.parentFile ?: return false
-    val tempDest: File = File(parent, dest.name + TEMP_RAW_FACE_EXTENSION)
-    tempDest.delete()
+    val destination: File = cacheFile(directory)
+    val temporary: File = File(directory, destination.name + ".tmp")
     return try {
-      FileOutputStream(tempDest).use writeTempFace@{ outputStream: FileOutputStream ->
-        writeSmoothedRawFace(faceIndex, source, outputStream)
+      FileOutputStream(temporary).use writeFaces@{ outputStream: FileOutputStream ->
+        outputStream.write(date.toString().toByteArray(Charsets.US_ASCII))
+        for (faceIndex: Int in FACES.indices) {
+          currentCoroutineContext().ensureActive()
+          writeSmoothedRawFace(faceIndex, source, outputStream)
+        }
         outputStream.fd.sync()
-        return@writeTempFace
+        return@writeFaces
       }
-      if (!tempDest.renameTo(dest)) {
-        tempDest.delete()
-        return false
-      }
-      true
+      currentCoroutineContext().ensureActive()
+      // Readers see the old file or the complete replacement.
+      temporary.renameTo(destination)
+    } catch (cancelled: CancellationException) {
+      throw cancelled
     } catch (e: Exception) {
-      Log.e(TAG, "Failed writing $dest", e)
-      tempDest.delete()
+      Log.e(TAG, "Failed writing $destination", e)
       false
+    } finally {
+      temporary.delete()
     }
   }
 
@@ -349,16 +359,17 @@ constructor() {
     private const val SOURCE_WIDTH: Int = 4096
     private const val SOURCE_HEIGHT: Int = 2048
     private const val SOURCE_PIXEL_COUNT: Int = SOURCE_WIDTH * SOURCE_HEIGHT
-    private const val FACE: Int = 1024
+    internal const val FACE: Int = 1024
+    internal const val FACE_COUNT: Int = 6
+    private const val CACHE_HEADER_BYTES: Int = 10
+    internal const val CACHE_FACE_BYTES: Int = FACE_COUNT * FACE * FACE
     private const val MAX_LOOKBACK_DAYS: Long = 1L
     private const val TARGET_COVERAGE_PERMILLE: Int = 995
     private const val MINIMUM_COVERAGE_PERMILLE: Int = 950
     private const val COVERAGE_SCALE: Int = 1000
 
-    private const val RAW_FACE_VERSION: String = "-nasa-v5"
     private const val RAW_FACE_EXTENSION: String = ".r8"
-    private const val TEMP_RAW_FACE_EXTENSION: String = ".tmp"
-    private const val CACHE_DATE_FILE_NAME: String = "nasa-cloud-date-v5.txt"
+    private const val CACHE_FILE_NAME: String = "nasa-clouds-v6.r8"
     private const val DOWNLOAD_ATTEMPTS: Int = 3
     private val DOWNLOAD_RETRY_DELAY: Duration = 1.5.seconds
     private const val HTTP_TIMEOUT_MILLIS: Int = 20_000
@@ -397,7 +408,7 @@ constructor() {
       )
     private val FACES: Array<String> = arrayOf("px", "nx", "py", "ny", "pz", "nz")
     private val LEGACY_RAW_FACE_VERSIONS: Array<String> =
-      arrayOf("-cl-v4", "-shape-v3", "-shape-v2")
+      arrayOf("-nasa-v5", "-cl-v4", "-shape-v3", "-shape-v2")
 
     internal fun cloudImageUri(
       date: LocalDate,
@@ -413,32 +424,45 @@ constructor() {
     internal fun latestCompleteDate(currentUtcDate: LocalDate): LocalDate =
       currentUtcDate.minusDays(1)
 
-    internal fun cloudCacheDateFile(cacheDirectory: File): File =
-      File(cacheDirectory, CACHE_DATE_FILE_NAME)
+    internal fun cacheFile(cacheDirectory: File): File = File(cacheDirectory, CACHE_FILE_NAME)
 
     internal fun isCacheCurrent(
       cacheDirectory: File,
       observationDate: LocalDate
-    ): Boolean {
-      val cacheDateFile: File = cloudCacheDateFile(cacheDirectory)
-      val cachedDate: String =
-        try {
-          cacheDateFile.readText().trim()
-        } catch (_: Exception) {
-          return false
+    ): Boolean =
+      try {
+        RandomAccessFile(cacheFile(cacheDirectory), "r").use check@{ file: RandomAccessFile ->
+          if (!hasCompleteFaces(file)) {
+            return@check false
+          }
+          val header: ByteArray = ByteArray(CACHE_HEADER_BYTES)
+          file.readFully(header)
+          return@check String(header, Charsets.US_ASCII) == observationDate.toString()
         }
-      if (cachedDate != observationDate.toString()) {
-        return false
+      } catch (_: IOException) {
+        false
       }
-      val expectedFaceBytes: Long = FACE.toLong() * FACE
-      for (face: String in FACES) {
-        val faceFile: File = File(cacheDirectory, face + RAW_FACE_VERSION + RAW_FACE_EXTENSION)
-        if (!faceFile.isFile || faceFile.length() != expectedFaceBytes) {
-          return false
+
+    internal fun readCachedFaces(cacheDirectory: File, buffer: ByteBuffer): Boolean =
+      try {
+        RandomAccessFile(cacheFile(cacheDirectory), "r").use readFaces@{ file: RandomAccessFile ->
+          if (!hasCompleteFaces(file)) {
+            return@readFaces false
+          }
+          file.seek(CACHE_HEADER_BYTES.toLong())
+          while (buffer.hasRemaining()) {
+            if (file.channel.read(buffer) < 0) {
+              return@readFaces false
+            }
+          }
+          return@readFaces true
         }
+      } catch (_: IOException) {
+        false
       }
-      return true
-    }
+
+    private fun hasCompleteFaces(file: RandomAccessFile): Boolean =
+      file.length() == CACHE_HEADER_BYTES.toLong() + CACHE_FACE_BYTES
 
     internal fun decodeCloudPercentage(argb: Int): Int? {
       val alpha: Int = (argb ushr ALPHA_SHIFT) and ALPHA_MASK
@@ -584,21 +608,11 @@ constructor() {
       coveredPixels.toFloat() * MAX_CLOUD_PERCENT / SOURCE_PIXEL_COUNT
 
     private fun deleteLegacyFaces(cacheDirectory: File) {
+      File(cacheDirectory, "nasa-cloud-date-v5.txt").delete()
       for (face: String in FACES) {
         for (version: String in LEGACY_RAW_FACE_VERSIONS) {
           File(cacheDirectory, face + version + RAW_FACE_EXTENSION).delete()
         }
-      }
-    }
-
-    private fun writeCacheDate(
-      cacheDirectory: File,
-      observationDate: LocalDate
-    ) {
-      try {
-        cloudCacheDateFile(cacheDirectory).writeText(observationDate.toString())
-      } catch (e: Exception) {
-        Log.w(TAG, "Failed writing NASA cache date", e)
       }
     }
 

@@ -1,9 +1,25 @@
 package com.phuchienngo.marblemarvelous.location
 
+import com.phuchienngo.marblemarvelous.permissions.LocationPermissions
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocationFallbackTest {
+  @Test
+  fun approximateLocationIsUsableEvenWhenFineIsDenied() {
+    val requests: Array<String> = LocationPermissions.requested()
+    assertEquals(
+      setOf("android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"),
+      requests.toSet()
+    )
+    assertTrue(LocationPermissions.isGranted(requests, intArrayOf(0, -1)))
+    assertTrue(LocationPermissions.isGranted(requests, intArrayOf(0, 0)))
+    assertFalse(LocationPermissions.isGranted(requests, intArrayOf(-1, -1)))
+    assertFalse(LocationPermissions.isGranted(requests, intArrayOf()))
+  }
+
   @Test
   fun parsesCountryFallbackWithoutSerializationRuntime() {
     val json = """{"VNM":["Vietnam",16.0,106.0]}"""

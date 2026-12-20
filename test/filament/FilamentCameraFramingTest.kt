@@ -34,4 +34,12 @@ class FilamentCameraFramingTest {
       FilamentCameraFraming.offsetFor(midday, isPreview = false)
     )
   }
+
+  @Test
+  fun detailUsesTheSameCenteredCloseViewInPreviewAndLiveWallpaper() {
+    val midday: Instant = requireNotNull(DateUtils.parseDate("2026-07-04 11:55:00"))
+    val liveOffset: Vec3 = FilamentCameraFraming.offsetFor(midday, false, EarthStyle.ASTRONOMY_DETAIL)
+    assertEquals(Vec3(0.0f, 0.0f, 5.5f), liveOffset)
+    assertEquals(liveOffset, FilamentCameraFraming.offsetFor(midday, true, EarthStyle.ASTRONOMY_DETAIL))
+  }
 }

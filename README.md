@@ -65,6 +65,48 @@ adb shell am start -a android.service.wallpaper.LIVE_WALLPAPER_CHOOSER
 
 Then choose **Marvelous Marble** and tap **Set wallpaper**.
 
+## Live wallpaper collection
+
+Open Marvelous Marble from the launcher or choose an entry in Android's live
+wallpaper picker. Each entry opens its own preview. Use the collection screen
+or the preview gear to enable location for the entire app. Approximate location
+is sufficient, and the app uses the time zone or region as a fallback.
+
+- **Earth** uses the imported day, night-light and cloud textures for a full
+  view of the rotating globe.
+- **Earth Detail** shares the same three textures and holds a close view
+  centered on the viewer's location as the sunlight changes.
+- **Seasonal Earth** uses the original seasonal surface textures, with a
+  NASA cloud mask when available. This entry keeps the original Android
+  service name so Android can still resolve it after an upgrade.
+
+All three use the NOAA aurora feed. Earth and Earth Detail use bundled
+Earth textures when the local Astronomy import is absent.
+
+### Local Astronomy import
+
+The importer was tested on Apple Silicon with the iOS 27.2 Simulator runtime
+and Xcode command-line tools. It reads the installed NanoUniverse tiles
+without modifying the simulator. You need the source tree of
+[Etc2Comp](https://github.com/google/etc2comp) for the ETC2 encoder.
+
+```sh
+tools/astronomy/import.sh /absolute/path/to/etc2comp/EtcLib
+USE_BAZEL_VERSION=9.1.1 bazel test //:app_test
+USE_BAZEL_VERSION=9.1.1 bazel build //:app --compilation_mode=opt
+```
+
+To select a different runtime, pass its full `NanoUniverse.framework` path
+as a second argument. The importer expects 24 ASTC quadrants per layer.
+Metal decodes the iPhone day layer and the higher-resolution iPad night
+and cloud layers. The packer orders the faces as +X, -X, +Y, -Y, +Z, -Z
+and builds ETC2 mip chains for Filament. Face widths are 2048, 1984 and
+1024 pixels respectively.
+
+The generated `assets/astronomy/` directory stays out of Git. Bazel includes
+these files in local builds. Run the importer once per asset set. Building
+the APK reads the saved KTX files and does not run the importer.
+
 ## Test
 
 Run the unit tests with Bazel:
@@ -121,10 +163,10 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
 
 ## Weather And Clouds
 
-The renderer uses two cloud inputs:
+Seasonal Earth uses two cloud inputs.
 
 - `cloudMaskMap`: recent NASA MODIS coverage generated in the app cache.
-- `cloudDetailMap`: bundled `assets/earth/clouds.ktx` detail.
+- `cloudDetailMap`: local cloud texture used for fine detail.
 
 Cloud mask cache:
 
@@ -135,28 +177,34 @@ Cloud mask cache:
   rest of that observation day.
 - The equirectangular source is sampled into six cube faces: `px`, `nx`, `py`,
   `ny`, `pz`, `nz`.
-- Each face is `1024 x 1024` and stored as single-channel raw bytes:
-  `{face}-nasa-v5.r8`.
+- Each face is `1024 x 1024` and stored as single-channel raw bytes. The date
+  and all six faces are published together in `nasa-clouds-v6.r8`. A render
+  always reads a single generation even if an update is in progress.
 - Row smoothing and edge shaping run while writing each raw face.
 - `FilamentEarthTextures` validates the six raw faces, builds the complete R8
   mip chain off the main thread, uploads it as a Filament cubemap, and skips
   the GPU rebuild when the freshly generated faces are byte-identical (CRC32)
   to what's already shown.
-- Missing or invalid cached faces use the bundled `earth/clouds.ktx`.
+- Missing or invalid cached faces use the available local cloud texture.
 
-Shader cloud composition:
+### Cloud rendering
 
-- Samples the live mask through a small tangent-space neighborhood and uses a
-  three-sample bundled-detail gradient for subtle core relief.
-- Gently boosts thin masks with a square-root blend.
-- Uses the weather mask for realtime cloud placement and the bundled detail
-  for local cloud texture.
-- Computes a sun-relative shadow sample and mask-gradient normal for soft cloud
-  relief without deforming the sphere mesh into visible facets.
+Until the renderer uploads all six weather faces, the local cloud texture
+supplies both density and detail. All wallpapers use the imported
+`astronomy/clouds.ktx` when available, with `earth/clouds.ktx` as fallback.
+The surface and cloud shell switch together. In weather mode, the shader
+blends near-native MODIS samples with lower-resolution coverage. Contrast
+from the local texture and several scales of 3D noise give the clouds
+smaller features even where MODIS reports full cover. Opposing samples
+bridge small gaps within cloud groups while leaving isolated wisps intact.
+A smooth roll-off preserves differences in height and shading. Low sunlight dims the
+cloud tops and the surface receives a soft shadow from the weather map.
+The [DSCOVR EPIC view of Africa](https://epic.gsfc.nasa.gov/epic-galleries/2022/blue_marble/full/epic_1b_20221207093937.png)
+is a visual reference for cloud highlights.
 
 NASA GIBS is public and requires no account, API key, generated secret resource,
 or build-time environment variable. If imagery is temporarily unavailable, the
-renderer keeps the last valid cache or the bundled `earth/clouds.ktx` fallback.
+renderer keeps the last valid cache.
 
 ## Aurora And Location Marker
 
@@ -168,11 +216,10 @@ renderer keeps the last valid cache or the bundled `earth/clouds.ktx` fallback.
 - The shader renders an animated auroral-oval curtain on the night side,
   gated on a cheap night-side check so the day hemisphere skips the aurora
   math entirely.
-- `UserLocationEarth` resolves the device's last-known location (with a
-  timezone/country-table fallback when permission isn't granted) and the
-  shader draws a "you are here" marker with an expanding sonar-ping
-  animation, gated on a cheap dot-product check so only nearby fragments run
-  the marker math.
+- `UserLocationEarth` resolves the device's last-known location, with a
+  time zone or country fallback. The cloud material projects that geographic
+  point onto the viewport and composites the marker over the clouds. Its
+  antialiased ring keeps a consistent screen size across Earth and Earth Detail.
 
 ## Rendering And Power
 
@@ -202,11 +249,11 @@ source with the Filament `matc` command-line tool:
 ```sh
 matc -p mobile -a vulkan -o assets/filament/earth.filamat \
   materials/earth.mat
+matc -p mobile -a vulkan -o assets/filament/cloud-shell.filamat \
+  materials/cloud-shell.mat
 matc -p mobile -a vulkan -o assets/filament/stars.filamat \
   materials/stars.mat
 ```
 
 Then update `materials/checksums.sha256` with the new source
-hashes. The `FilamentMaterialSourceChecksumTest` unit test fails if a material
-source is changed without regenerating its `.filamat`, so the drift is caught in
-CI even though `matc` runs manually.
+hashes. The checksum test verifies source hashes. Recompile the binaries before updating the hashes.

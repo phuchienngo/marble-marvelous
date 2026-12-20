@@ -15,6 +15,24 @@ import java.security.MessageDigest
  */
 class FilamentMaterialSourceChecksumTest {
   @Test
+  fun cloudAndShadowDistinguishWeatherCoverageFromBundledDensity() {
+    for (name: String in listOf("earth.mat", "cloud-shell.mat")) {
+      val source: String = File(materialsDirectory(), name).readText()
+      assertTrue(name, source.contains("type : bool, name : ${FilamentEarthMaterial.HAS_WEATHER}"))
+      assertTrue(name, source.contains("if (materialParams.${FilamentEarthMaterial.HAS_WEATHER})"))
+    }
+  }
+
+  @Test
+  fun weatherAndShadowUseTheSameGeographicAxesAsTheEarth() {
+    for (name: String in listOf("earth.mat", "cloud-shell.mat")) {
+      val source: String = File(materialsDirectory(), name).readText()
+      assertTrue(name, source.contains("float3 cloudLookup = lookup;"))
+      assertTrue(name, source.contains("float3 cloudLightVector = lightVector;"))
+    }
+  }
+
+  @Test
   fun materialSourcesMatchRecordedChecksums() {
     val materialsDir: File = materialsDirectory()
     val checksumFile = File(materialsDir, CHECKSUM_FILE)

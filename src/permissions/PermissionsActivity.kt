@@ -1,109 +1,140 @@
 package com.phuchienngo.marblemarvelous.permissions
 
 import android.app.Activity
-import android.content.Context
-import android.content.SharedPreferences
-import android.content.pm.PackageManager
+import android.app.WallpaperManager
+import android.content.ActivityNotFoundException
+import android.content.ComponentName
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import android.util.TypedValue
-import android.view.Gravity
-import android.widget.FrameLayout
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.phuchienngo.marblemarvelous.R
+import com.phuchienngo.marblemarvelous.filament.AstronomyDetailWallpaperService
+import com.phuchienngo.marblemarvelous.filament.AstronomyEarthWallpaperService
+import com.phuchienngo.marblemarvelous.filament.FilamentWallpaperService
+import com.phuchienngo.marblemarvelous.location.UserLocationEarth
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 
-class PermissionsActivity : Activity() {
-  private var permissions: Array<String> = emptyArray()
-  private var sharedPreferencesKey: String? = null
+open class PermissionsActivity : Activity() {
+  protected open val showCollection: Boolean = false
+  private lateinit var location: Button
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val requestedPermissions: Array<String>? =
-      intent.getStringArrayExtra(UserPermissions.PERMISSIONS_REQUESTED)
-    permissions =
-      if (requestedPermissions != null && requestedPermissions.contentEquals(defaultPermissions())) {
-        requestedPermissions
-      } else {
-        defaultPermissions()
-      }
-    val requestedKey: String? = intent.getStringExtra(UserPermissions.SHARED_PREF_KEY)
-    sharedPreferencesKey =
-      requestedKey.takeIf { key: String? -> key == LocationPermissions.LOCATION_KEY }
-        ?: LocationPermissions.LOCATION_KEY
-    if (permissions.isEmpty()) {
-      savePermissionResult(granted = true)
-      finish()
-      return
+    val padding: Int = (24 * resources.displayMetrics.density).toInt()
+    val content: LinearLayout = LinearLayout(this)
+    content.orientation = LinearLayout.VERTICAL
+    content.setPadding(padding, padding, padding, padding)
+    content.setBackgroundColor(Color.rgb(13, 24, 41))
+    val title: TextView = TextView(this)
+    title.setText(if (showCollection) R.string.app_name else R.string.permissions_activity)
+    title.setTextColor(Color.WHITE)
+    title.textSize = 22f
+    content.addView(title)
+
+    if (showCollection) {
+      content.addView(previewButton(R.string.style_astronomy, AstronomyEarthWallpaperService::class.java))
+      content.addView(previewButton(
+        R.string.style_astronomy_detail,
+        AstronomyDetailWallpaperService::class.java
+      ))
+      content.addView(previewButton(
+        R.string.globe_wallpaper_name,
+        FilamentWallpaperService::class.java
+      ))
     }
 
-    setContentView(permissionRequestView())
-    requestPermissions(permissions, PERMISSION_REQUEST_CODE)
-  }
-
-  private fun permissionRequestView(): FrameLayout {
-    val padding: Int =
-      TypedValue
-        .applyDimension(TypedValue.COMPLEX_UNIT_DIP, PADDING_DP, resources.displayMetrics)
-        .toInt()
-    val message =
-      TextView(this).apply {
-        text = getString(R.string.permissions_request_message)
-        setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, MESSAGE_TEXT_SP)
+    val description: TextView = TextView(this)
+    description.setTextColor(Color.LTGRAY)
+    description.setPadding(0, padding, 0, padding)
+    description.setText(R.string.location_explanation)
+    content.addView(description)
+    location = Button(this)
+    location.setOnClickListener request@{ _: View ->
+      if (!LocationPermissions.isGranted(this)) {
+        requestPermissions(LocationPermissions.requested(), PERMISSION_REQUEST_CODE)
       }
-    return FrameLayout(this).apply {
-      setBackgroundColor(SCRIM_COLOR)
-      setPadding(padding, padding, padding, padding)
-      addView(
-        message,
-        FrameLayout.LayoutParams(
-          FrameLayout.LayoutParams.WRAP_CONTENT,
-          FrameLayout.LayoutParams.WRAP_CONTENT,
-          Gravity.CENTER
-        )
-      )
+      return@request
     }
+    content.addView(location)
+    if (!showCollection) {
+      val done: Button = Button(this)
+      done.setText(R.string.done)
+      done.setOnClickListener close@{ _: View ->
+        finish()
+        return@close
+      }
+      content.addView(done)
+    }
+    val scroll: ScrollView = ScrollView(this)
+    scroll.addView(content)
+    setContentView(scroll)
   }
 
-  private fun defaultPermissions(): Array<String> = arrayOf(LocationPermissions.LOCATION_PERMISSION)
+  override fun onResume() {
+    super.onResume()
+    updateLocation(LocationPermissions.isGranted(this))
+  }
 
   override fun onRequestPermissionsResult(
     requestCode: Int,
-    requestedPermissions: Array<out String>,
+    permissions: Array<out String>,
     grantResults: IntArray
   ) {
-    super.onRequestPermissionsResult(requestCode, requestedPermissions, grantResults)
-    if (requestCode != PERMISSION_REQUEST_CODE) {
-      return
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode == PERMISSION_REQUEST_CODE) {
+      updateLocation(LocationPermissions.isGranted(permissions, grantResults))
     }
-    val granted: Boolean =
-      grantResults.size == permissions.size &&
-        grantResults.all { result: Int ->
-          return@all result == PackageManager.PERMISSION_GRANTED
-      }
-    savePermissionResult(granted)
-    finish()
   }
 
-  private fun savePermissionResult(granted: Boolean) {
-    val preferenceKey: String = sharedPreferencesKey ?: return
-    val secureContext: Context = createDeviceProtectedStorageContext()
-    val preferences: SharedPreferences =
-      secureContext.getSharedPreferences(APP_PERMISSIONS, Context.MODE_PRIVATE)
-    preferences
-      .edit()
-      .putBoolean(preferenceKey, granted)
-      .putBoolean(preferenceKey + ASKED_PREFIX, PERMISSION_ASKED)
-      .apply()
+  private fun previewButton(label: Int, service: Class<out FilamentWallpaperService>): Button {
+    val button: Button = Button(this)
+    button.setText(label)
+    button.setOnClickListener preview@{ _: View ->
+      val intent: Intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER)
+        .putExtra(WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT, ComponentName(this, service))
+      try {
+        startActivity(intent)
+      } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, R.string.preview_unavailable, Toast.LENGTH_SHORT).show()
+      }
+      return@preview
+    }
+    return button
+  }
+
+  private fun updateLocation(granted: Boolean) {
+    location.isEnabled = !granted
+    if (granted) {
+      // Capture an available fix while the settings activity has foreground access.
+      EntryPointAccessors.fromApplication(this, LocationEntryPoint::class.java)
+        .userLocationEarth()
+        .lastKnown()
+      location.setText(R.string.location_enabled)
+    } else {
+      location.setText(R.string.permission_location)
+    }
   }
 
   private companion object {
-    private const val APP_PERMISSIONS: String = "PERMISSIONS"
-    private const val ASKED_PREFIX: String = "_ASKED"
-    private const val PERMISSION_ASKED: Boolean = true
-    private const val PADDING_DP: Float = 24.0f
-    private const val MESSAGE_TEXT_SP: Float = 16.0f
-    private const val PERMISSION_REQUEST_CODE: Int = 1
-    private const val SCRIM_COLOR: Int = 0xDD000000.toInt()
+    const val PERMISSION_REQUEST_CODE: Int = 1
   }
+
+  @EntryPoint
+  @InstallIn(SingletonComponent::class)
+  interface LocationEntryPoint {
+    fun userLocationEarth(): UserLocationEarth
+  }
+}
+
+class EarthCollectionActivity : PermissionsActivity() {
+  override val showCollection: Boolean = true
 }

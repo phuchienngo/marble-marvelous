@@ -9,6 +9,7 @@ import org.junit.Test
 import java.time.LocalDate
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 
 class NasaCloudsTest {
   @Test
@@ -22,18 +23,23 @@ class NasaCloudsTest {
   @Test
   fun reusesOnlyCompleteCloudCacheFromSameObservationDate() {
     val cacheDirectory: File = createCacheDirectory()
-    NasaClouds.cloudCacheDateFile(cacheDirectory).writeText("2026-07-11")
-    for (face: String in FACE_NAMES) {
-      RandomAccessFile(File(cacheDirectory, "$face-nasa-v5.r8"), "rw").use cacheFace@{ file: RandomAccessFile ->
-        file.setLength(EXPECTED_FACE_BYTES)
-        return@cacheFace
-      }
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val cache: File = NasaClouds.cacheFile(cacheDirectory)
+    val faces: ByteBuffer = ByteBuffer.allocate(NasaClouds.CACHE_FACE_BYTES)
+    RandomAccessFile(cache, "rw").use sample@{ file: RandomAccessFile ->
+      file.writeBytes(date.toString())
+      file.writeByte(123)
+      assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date))
+      assertFalse(NasaClouds.readCachedFaces(cacheDirectory, faces))
+      file.setLength(10L + NasaClouds.CACHE_FACE_BYTES)
+      return@sample
     }
-
-    assertTrue(NasaClouds.isCacheCurrent(cacheDirectory, LocalDate.of(2026, 7, 11)))
-    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, LocalDate.of(2026, 7, 10)))
-    File(cacheDirectory, "px-nasa-v5.r8").delete()
-    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, LocalDate.of(2026, 7, 11)))
+    assertTrue(NasaClouds.isCacheCurrent(cacheDirectory, date))
+    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.minusDays(1)))
+    File(cacheDirectory, cache.name + ".tmp").writeText(date.plusDays(1).toString())
+    assertTrue(NasaClouds.readCachedFaces(cacheDirectory, faces))
+    assertEquals(123, faces.get(0).toInt())
+    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.plusDays(1)))
   }
 
   @Test
@@ -206,7 +212,5 @@ class NasaCloudsTest {
     private const val SOFT_EDGE_MINIMUM: Int = 40
     private const val SOFT_CORE_MINIMUM: Int = 100
     private const val MINIMUM_CORE_TO_EDGE_RATIO: Int = 3
-    private const val EXPECTED_FACE_BYTES: Long = 1024L * 1024L
-    private val FACE_NAMES: Array<String> = arrayOf("px", "nx", "py", "ny", "pz", "nz")
   }
 }

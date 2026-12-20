@@ -12,3 +12,6 @@ user.bazelrc
 /.ijwb/
 /.clwb/
 /debug.keystore
+
+# Generated locally from the installed iOS Simulator runtime.
+/assets/astronomy/
