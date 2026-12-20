@@ -29,12 +29,20 @@ are here" location marker.
 ## Requirements
 
 - Bazel 9.1.1 (pinned in `.bazelversion`).
+- Git LFS for the Astronomy textures.
 - JDK 17 for the Bazel Kotlin/Java toolchains.
 - Android SDK API 36 installed (`android-36` platform and `36.0.0` build-tools).
 - Android NDK 25b+ installed (arm64 CC toolchain for the platform-based build).
 - `ANDROID_HOME` pointing to the Android SDK root and `ANDROID_NDK_HOME` to the NDK.
 
 ## Build
+
+Fetch the Astronomy textures after cloning the repository:
+
+```sh
+git lfs install --local
+git lfs pull
+```
 
 Copy the user-specific Bazel config template and fill in your local paths:
 
@@ -80,32 +88,8 @@ is sufficient, and the app uses the time zone or region as a fallback.
   NASA cloud mask when available. This entry keeps the original Android
   service name so Android can still resolve it after an upgrade.
 
-All three use the NOAA aurora feed. Earth and Earth Detail use bundled
-Earth textures when the local Astronomy import is absent.
-
-### Local Astronomy import
-
-The importer was tested on Apple Silicon with the iOS 27.2 Simulator runtime
-and Xcode command-line tools. It reads the installed NanoUniverse tiles
-without modifying the simulator. You need the source tree of
-[Etc2Comp](https://github.com/google/etc2comp) for the ETC2 encoder.
-
-```sh
-tools/astronomy/import.sh /absolute/path/to/etc2comp/EtcLib
-USE_BAZEL_VERSION=9.1.1 bazel test //:app_test
-USE_BAZEL_VERSION=9.1.1 bazel build //:app --compilation_mode=opt
-```
-
-To select a different runtime, pass its full `NanoUniverse.framework` path
-as a second argument. The importer expects 24 ASTC quadrants per layer.
-Metal decodes the iPhone day layer and the higher-resolution iPad night
-and cloud layers. The packer orders the faces as +X, -X, +Y, -Y, +Z, -Z
-and builds ETC2 mip chains for Filament. Face widths are 2048, 1984 and
-1024 pixels respectively.
-
-The generated `assets/astronomy/` directory stays out of Git. Bazel includes
-these files in local builds. Run the importer once per asset set. Building
-the APK reads the saved KTX files and does not run the importer.
+All three use the NOAA aurora feed. Bazel packages the three ETC2 cubemaps from
+`assets/astronomy/` directly into the APK. Git LFS stores these files.
 
 ## Test
 
