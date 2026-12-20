@@ -105,10 +105,15 @@ internal object FilamentKtxCubeTextureArrayLoader {
           )
           return@upload
         }
+        if (uploadLayout.levelBytes >= EARLY_SUBMIT_BYTES) {
+          // Let the driver copy large mip levels while the stream decodes the next levels.
+          engine.flush()
+        }
       }
       require(stream.read() == -1) ktxData@{
         return@ktxData "Unexpected data after the last KTX1 mip"
       }
+      engine.flush()
       cleanup.dismiss()
       return texture
     } catch (failure: Throwable) {
@@ -169,8 +174,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
       }
     val descriptor: Texture.PixelBufferDescriptor =
       Texture.PixelBufferDescriptor(buffer, compressedFormat, compressedBytes)
-    // Filament needs a handler to invoke the Java callback and unmap the upload.
-    descriptor.setCallback(FilamentRuntime.renderHandler, release)
+    descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
     if (openGl) {
       // The OpenGL driver expects the compressed byte count and offset for each cube face.
       val faceOffsets: IntArray =
@@ -216,6 +220,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
   private const val COMPRESSED_GL_FORMAT: Int = 0
   private const val COMPRESSED_GL_TYPE: Int = 0
   private const val CUBEMAP_FACE_COUNT: Int = 6
+  private const val EARLY_SUBMIT_BYTES: Int = 1024 * 1024
   private const val ETC_BLOCK_WIDTH: Int = 4
   private const val ETC_BLOCK_BYTES: Int = 8
   private const val GL_COMPRESSED_RGB8_ETC2: Int = 0x9274

@@ -4,8 +4,11 @@ import android.os.SharedMemory
 import android.system.ErrnoException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.Executor
 
 internal object FilamentUploadBuffers {
+  // Once Filament releases an upload, unmap it immediately even during a batch of texture loads.
+  val releaseExecutor: Executor = Executor(Runnable::run)
   private val RELEASE_AFTER_UPLOAD: Runnable = Runnable release@{
     return@release
   }

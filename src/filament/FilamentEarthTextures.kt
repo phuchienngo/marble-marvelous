@@ -454,7 +454,7 @@ internal class FilamentEarthTextures private constructor(
           Texture.Type.UBYTE,
           1
         )
-      descriptor.setCallback(FilamentRuntime.renderHandler, release)
+      descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
       val size: Int = layout.faceSize shr level
       val faceBytes: Int = size * size * layout.channels
       val faceOffsets: IntArray =
