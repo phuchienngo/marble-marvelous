@@ -10,7 +10,9 @@ material {
   ],
   parameters : [
     { type : bool, name : hasWeather },
+    { type : bool, name : hasCloudProperties },
     { type : samplerCubemap, format : float, precision : medium, name : cloudMaskMap },
+    { type : samplerCubemap, format : float, precision : medium, name : cloudPropertiesMap },
     { type : samplerCubemap, format : float, precision : medium, name : cloudDetailMap },
     { type : float3, name : sunDirection },
     { type : float3, name : userLocation },
@@ -141,7 +143,16 @@ fragment {
     color *= mix(float3(0.80, 0.53, 0.40), float3(1.0), smoothstep(0.0, 0.36, sun));
     float daylight = smoothstep(-0.18, 0.28, sun);
     color = mix(float3(0.22, 0.26, 0.34), color, daylight);
-    float opacity = coverage * mix(0.16, 0.93, daylight);
+    float dayOpacity = 0.93;
+    if (materialParams.hasCloudProperties) {
+      float4 properties = texture(materialParams_cloudPropertiesMap, n);
+      float opticalDepth = properties.b / max(properties.a, 0.004);
+      float transmission = exp2(-opticalDepth * 3.4);
+      // Preserve small-scale texture. The satellite controls the opacity
+      // of each cloud group, while unmatched pixels keep the original look.
+      dayOpacity = mix(dayOpacity, mix(1.0, 0.46, transmission), properties.a);
+    }
+    float opacity = coverage * mix(0.16, dayOpacity, daylight);
     return float4(color * opacity, opacity);
   }
 

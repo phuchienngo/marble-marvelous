@@ -39,6 +39,8 @@ constructor(
         emit(nasaClouds.cloudRevision)
         try {
           nasaClouds.generateCubeFaces(context)
+          emit(nasaClouds.cloudRevision)
+          nasaClouds.generateCloudProperties(context)
         } catch (cancelled: CancellationException) {
           throw cancelled
         } catch (failure: Exception) {

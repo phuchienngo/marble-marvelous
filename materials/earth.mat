@@ -11,9 +11,11 @@ material {
   parameters : [
     { type : bool, name : astronomy },
     { type : bool, name : hasWeather },
+    { type : bool, name : hasCloudProperties },
     { type : samplerCubemap, format : float, precision : medium, name : dayMap },
     { type : samplerCubemap, format : float, precision : medium, name : nightMap },
     { type : samplerCubemap, format : float, precision : medium, name : cloudMaskMap },
+    { type : samplerCubemap, format : float, precision : medium, name : cloudPropertiesMap },
     { type : float3, name : sunDirection },
     { type : float, name : time },
     { type : float, name : auroraActivity }
@@ -94,12 +96,25 @@ fragment {
     float3 cloudLightVector = lightVector;
     float3 tangentLight = cloudLightVector - cloudLookup * dot(cloudLookup, cloudLightVector);
     // A vertical sun casts no lateral shadow. Bound grazing offsets near dusk.
-    float3 shadowLookup = normalize(cloudLookup + tangentLight *
-        (cloudShadowHeight / max(lightDirection, 0.32)));
+    float3 shadowOffset = tangentLight / max(lightDirection, 0.32);
+    float3 shadowLookup = normalize(cloudLookup + shadowOffset * cloudShadowHeight);
+    float opticalShadow = 0.56;
+    if (materialParams.hasCloudProperties) {
+      // Estimate the occluder up-sun, then adjust the ray with its height.
+      // R/G and B/A store premultiplied measurements and their validity.
+      float2 height = texture(materialParams_cloudPropertiesMap, shadowLookup, 0.8).rg;
+      float topHeight = height.x / max(height.y, 0.004);
+      // The height palette saturates at 12 km. Divide by Earth's radius.
+      float offset = mix(cloudShadowHeight, topHeight * (12.0 / 6371.0), height.y);
+      shadowLookup = normalize(cloudLookup + shadowOffset * offset);
+      float2 thickness = texture(materialParams_cloudPropertiesMap, shadowLookup, 0.8).ba;
+      float opticalDepth = thickness.x / max(thickness.y, 0.004);
+      opticalShadow = mix(opticalShadow, mix(0.28, 0.73, 1.0 - exp2(-opticalDepth * 3.0)), thickness.y);
+    }
     float cloudShadowCoverage;
     if (materialParams.hasWeather) {
       // MODIS describes area coverage. Cast a diffuse shadow across that area.
-      cloudShadowCoverage = texture(materialParams_cloudMaskMap, shadowLookup, 2.0).r * 0.56;
+      cloudShadowCoverage = texture(materialParams_cloudMaskMap, shadowLookup, 2.0).r * opticalShadow;
     } else {
       float cloudShadowDensity =
         boostThinCloudMask(sampleCloudMaskTexture(shadowLookup)) * cloudMaskBoost;

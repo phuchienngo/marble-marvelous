@@ -17,6 +17,8 @@ internal object FilamentEarthMaterial {
 
   const val ASTRONOMY: String = "astronomy"
   const val HAS_WEATHER: String = "hasWeather"
+  const val HAS_CLOUD_PROPERTIES: String = "hasCloudProperties"
+  const val CLOUD_PROPERTIES_MAP: String = "cloudPropertiesMap"
   const val ASSET_PATH: String = "filament/earth.filamat"
   const val CLOUD_SHELL_ASSET_PATH: String = "filament/cloud-shell.filamat"
   const val CLOUD_DETAIL_MAP: String = "cloudDetailMap"

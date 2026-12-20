@@ -37,9 +37,38 @@ class NasaCloudsTest {
     assertTrue(NasaClouds.isCacheCurrent(cacheDirectory, date))
     assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.minusDays(1)))
     File(cacheDirectory, cache.name + ".tmp").writeText(date.plusDays(1).toString())
+    assertNull(NasaClouds.readCache(cache, faces, expectedDate = date.plusDays(1)))
+    assertEquals(0, faces.position())
     assertTrue(NasaClouds.readCachedFaces(cacheDirectory, faces))
     assertEquals(123, faces.get(0).toInt())
     assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.plusDays(1)))
+  }
+
+  @Test
+  fun distinguishesMissingCloudPropertiesFromMeasuredZero() {
+    val palette = CloudPropertyPalette(listOf("# Color and measurement", "ff0000 1", "660077 255"))
+    assertEquals(0, palette.decode(0x00FF0000))
+    assertEquals(0, palette.decode(0xFF000000.toInt()))
+    assertEquals(1, palette.decode(0xFFFF0000.toInt()))
+    assertEquals(255, palette.decode(0xFF660077.toInt()))
+
+    val row: ByteArray = ByteArray(6)
+    NasaCloudProperties.writeMeasurement(row, 0, 0)
+    NasaCloudProperties.writeMeasurement(row, 2, 1)
+    NasaCloudProperties.writeMeasurement(row, 4, 255.toByte())
+    assertEquals(listOf(0, 0, 0, 255, 255, 255), row.map { value: Byte -> value.toInt() and 255 })
+  }
+
+  @Test
+  fun supplementalProductsRequestTheirOwnResolution() {
+    val query: String = NasaClouds.cloudImageUri(
+      date = LocalDate.of(2026, 7, 11),
+      layer = NasaCloudProperty.OPTICAL_THICKNESS.layer,
+      width = NasaCloudProperties.WIDTH,
+      height = NasaCloudProperties.HEIGHT
+    ).query
+    assertTrue(query.contains("LAYERS=MODIS_Aqua_Cloud_Optical_Thickness&"))
+    assertTrue(query.contains("&WIDTH=2048&HEIGHT=1024&"))
   }
 
   @Test

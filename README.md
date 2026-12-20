@@ -163,10 +163,12 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
 
 ## Weather And Clouds
 
-Seasonal Earth uses two cloud inputs.
+Seasonal Earth uses three cloud inputs.
 
 - `cloudMaskMap`: recent NASA MODIS coverage generated in the app cache.
 - `cloudDetailMap`: local cloud texture used for fine detail.
+- `cloudPropertiesMap`: optional Aqua MODIS cloud-top height and cloud
+  optical thickness from the same observation day.
 
 Cloud mask cache:
 
@@ -186,6 +188,10 @@ Cloud mask cache:
   the GPU rebuild when the freshly generated faces are byte-identical (CRC32)
   to what's already shown.
 - Missing or invalid cached faces use the available local cloud texture.
+- Cloud coverage is published on its own before the optional Aqua daytime
+  products are fetched. Their 512px cubemap is cached separately. Each
+  measurement has a validity channel, so filtering preserves the value
+  near missing pixels without applying it to the entire swath gap.
 
 ### Cloud rendering
 
@@ -199,6 +205,11 @@ smaller features even where MODIS reports full cover. Opposing samples
 bridge small gaps within cloud groups while leaving isolated wisps intact.
 A smooth roll-off preserves differences in height and shading. Low sunlight dims the
 cloud tops and the surface receives a soft shadow from the weather map.
+Cloud-top heights control the shadow offset where available. Optical thickness
+adjusts cloud opacity and shadow strength. The shader falls back separately
+for each missing channel. The [NASA GIBS color tables](https://gibs.earthdata.nasa.gov/colormaps/v1.3/)
+are stored as compact lookup tables in `assets/weather/`. The height palette
+saturates at 12 km and the opacity response saturates at optical thickness 32.
 The [DSCOVR EPIC view of Africa](https://epic.gsfc.nasa.gov/epic-galleries/2022/blue_marble/full/epic_1b_20221207093937.png)
 is a visual reference for cloud highlights.
 
