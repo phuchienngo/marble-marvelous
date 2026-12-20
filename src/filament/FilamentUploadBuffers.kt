@@ -88,5 +88,6 @@ internal object FilamentUploadBuffers {
     }
   }
 
-  private const val MAPPED_UPLOAD_MIN_BYTES: Int = 256 * 1024
+  // Cubemap faces are now uploaded separately. Map the medium mip faces as well.
+  private const val MAPPED_UPLOAD_MIN_BYTES: Int = 16 * 1024
 }
