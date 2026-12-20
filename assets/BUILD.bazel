@@ -3,6 +3,14 @@ package(default_visibility = ["//visibility:public"])
 # All three wallpapers use the imported cloud map when it is available.
 _unused_cloud_fallback = ["earth/clouds.ktx.xz"] if glob(["astronomy/clouds.ktx.xz"], allow_empty = True) else []
 
+_seasonal_pack = ["earth/day-map-pack/plan.xz"] + ["earth/day-map-pack/texture-%d.xz" % mask for mask in range(1, 8)]
+_seasonal_sources = [
+    "earth/dayMap-Spring-Fall.ktx.xz",
+    "earth/dayMap-Summer.ktx.xz",
+    "earth/dayMap-Winter.ktx.xz",
+]
+_unused_seasonal_assets = _seasonal_sources if len(glob(_seasonal_pack, allow_empty = True)) == len(_seasonal_pack) else _seasonal_pack
+
 # Assets live in their own package so rules_android derives the packaged asset
 # directory from the target's package name (the `else` branch of
 # _get_unique_assets_dirs in rules_android's busybox.bzl) instead of trying to
@@ -10,5 +18,5 @@ _unused_cloud_fallback = ["earth/clouds.ktx.xz"] if glob(["astronomy/clouds.ktx.
 # assets directly, with no custom symlink rule.
 filegroup(
     name = "assets",
-    srcs = glob(["**/*"], exclude = ["BUILD.bazel", "earth/earth.g3db"] + _unused_cloud_fallback),
+    srcs = glob(["**/*"], exclude = ["BUILD.bazel", "earth/earth.g3db"] + _unused_cloud_fallback + _unused_seasonal_assets),
 )

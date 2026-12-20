@@ -3,14 +3,16 @@ package com.phuchienngo.marblemarvelous.filament
 import com.google.android.filament.Engine
 import com.google.android.filament.Texture
 import java.io.DataInputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.Channels
 import java.nio.channels.ReadableByteChannel
 
 internal object FilamentKtxCubeTextureArrayLoader {
   fun createTexture(
     engine: Engine,
-    input: FilamentXzAssetStream
+    input: InputStream
   ): Texture {
     val stream: DataInputStream = DataInputStream(input)
     val header: ByteArray = ByteArray(HEADER_BYTES)
@@ -75,7 +77,8 @@ internal object FilamentKtxCubeTextureArrayLoader {
     val cleanup: FailureCleanupStack = FailureCleanupStack()
     cleanup.own(texture, engine::destroyTexture)
     try {
-      uploadLevels(stream, input, texture, engine, mipLevelCount, compressedFormat, layout)
+      val channel: ReadableByteChannel = input as? ReadableByteChannel ?: Channels.newChannel(input)
+      uploadLevels(stream, channel, texture, engine, mipLevelCount, compressedFormat, layout)
       require(stream.read() == -1) ktxData@{
         return@ktxData "Unexpected data after the last KTX1 mip"
       }

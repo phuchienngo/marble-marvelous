@@ -9,12 +9,23 @@ internal object FilamentEarthAssetPaths {
       return@validMonth "month must be in 1..12"
     }
     return when {
-      month !in MARCH..NOVEMBER -> "earth/dayMap-Winter.ktx.xz"
-      month in JUNE..<SEPTEMBER -> "earth/dayMap-Summer.ktx.xz"
-      else -> "earth/dayMap-Spring-Fall.ktx.xz"
+      month !in MARCH..NOVEMBER -> WINTER_MAP
+      month in JUNE..<SEPTEMBER -> SUMMER_MAP
+      else -> SPRING_FALL_MAP
     }
   }
 
+  fun seasonalPackMask(path: String): Int? =
+    when {
+      path == SPRING_FALL_MAP -> 1
+      path == SUMMER_MAP -> 2
+      path == WINTER_MAP -> 4
+      else -> null
+    }
+
+  private const val SPRING_FALL_MAP: String = "earth/dayMap-Spring-Fall.ktx.xz"
+  private const val SUMMER_MAP: String = "earth/dayMap-Summer.ktx.xz"
+  private const val WINTER_MAP: String = "earth/dayMap-Winter.ktx.xz"
   private const val MARCH: Int = 3
   private const val MAX_MONTH: Int = 12
   private const val JUNE: Int = 6

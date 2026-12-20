@@ -243,6 +243,8 @@ renderer keeps the last valid cache.
   metadata entry describes the order of the ETC2 blocks within each 32×32 tile.
   The loader restores the original block order directly into each mip's GPU
   upload buffer.
+- Seasonal day maps share identical chunks in the bundled texture pack. The
+  loader reconstructs the selected season's KTX stream as the cubemap uploads.
 
 ## Native Libraries
 

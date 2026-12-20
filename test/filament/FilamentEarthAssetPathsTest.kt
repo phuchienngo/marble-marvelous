@@ -6,13 +6,17 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tukaani.xz.XZInputStream
+import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.Channels
 import java.nio.channels.ReadableByteChannel
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.HexFormat
 
@@ -76,6 +80,14 @@ class FilamentEarthAssetPathsTest {
       usedDayMaps.add(FilamentEarthAssetPaths.dayMapForMonth(month))
     }
 
+    val packedDirectory: File = File("assets/${FilamentSeasonalDayMap.DIRECTORY}")
+    if (packedDirectory.exists()) {
+      assertTrue(FilamentSeasonalDayMap.isAvailable(packedDirectory.list().orEmpty()))
+      assertTrue(bundledDayMaps.isEmpty())
+      assertEquals(RAW_SEASONAL_HASHES.keys, usedDayMaps)
+      return
+    }
+
     assertEquals(
       "Every bundled dayMap-*.ktx.xz asset should be reachable from dayMapForMonth.",
       bundledDayMaps,
@@ -91,7 +103,7 @@ class FilamentEarthAssetPathsTest {
         continue
       }
       val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
-      DataInputStream(XZInputStream(file.inputStream().buffered())).use texture@{ input: DataInputStream ->
+      DataInputStream(openCubemap(asset)).use texture@{ input: DataInputStream ->
         val header: ByteBuffer = ByteBuffer.wrap(input.readNBytes(64)).order(ByteOrder.LITTLE_ENDIAN)
         val layout: FilamentKtxTiles.Layout = FilamentKtxTiles.readMetadata(input, header.getInt(60))
         val channel: ReadableByteChannel = Channels.newChannel(input)
@@ -115,6 +127,39 @@ class FilamentEarthAssetPathsTest {
         return@texture
       }
       assertEquals(asset, expected, HexFormat.of().formatHex(digest.digest()))
+    }
+  }
+
+  @Test
+  fun reconstructsEachCompleteSeasonalKtx() {
+    for ((path, hash) in RAW_SEASONAL_HASHES) {
+      val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+      DigestInputStream(openCubemap(path), digest).use unpacked@{ input: DigestInputStream ->
+        input.transferTo(OutputStream.nullOutputStream())
+        return@unpacked
+      }
+      assertEquals(path, hash, HexFormat.of().formatHex(digest.digest()))
+    }
+  }
+
+  @Test(expected = IOException::class)
+  fun rejectsExtraDataInASharedTextureStream() {
+    val plan: ByteArray = ByteBuffer.allocate(13)
+      .putInt(0x53444D31)
+      .putInt(8)
+      .putInt(8)
+      .put(0xE0.toByte())
+      .array()
+    FilamentSeasonalDayMap.open(1) openPart@{ path: String ->
+      val bytes: ByteArray = if (path.endsWith("/plan.xz")) {
+        plan
+      } else {
+        ByteArray(9)
+      }
+      return@openPart ByteArrayInputStream(bytes)
+    }.use unpacked@{ texture: FilamentSeasonalDayMap ->
+      texture.readBytes()
+      return@unpacked
     }
   }
 
@@ -191,9 +236,25 @@ class FilamentEarthAssetPathsTest {
     return dir
   }
 
+  private fun openCubemap(path: String): InputStream {
+    val seasonMask: Int? = FilamentEarthAssetPaths.seasonalPackMask(path)
+    val directory: File = File("assets/${FilamentSeasonalDayMap.DIRECTORY}")
+    if (seasonMask != null && FilamentSeasonalDayMap.isAvailable(directory.list().orEmpty())) {
+      return FilamentSeasonalDayMap.open(seasonMask) openPart@{ asset: String ->
+        return@openPart XZInputStream(File("assets/$asset").inputStream().buffered())
+      }
+    }
+    return XZInputStream(File("assets/$path").inputStream().buffered())
+  }
+
   private companion object {
     const val DAY_MAP_PREFIX: String = "dayMap-"
     const val KTX_EXTENSION: String = ".ktx.xz"
+    val RAW_SEASONAL_HASHES: Map<String, String> = mapOf(
+      "earth/dayMap-Spring-Fall.ktx.xz" to "3ca9077f5e4e41df0f33c9d52b2506a494c5a4e0aba1ae6b9ba46fd2d27a2c1b",
+      "earth/dayMap-Summer.ktx.xz" to "68499ae5c8d97ca98231daf656f05d8544305ee468f0b84a40de84d33b96e8fa",
+      "earth/dayMap-Winter.ktx.xz" to "7a8f43a2770f02e2c02b0a9c6bfabcfaee56c38696fa02ff0f603c49bf796eef"
+    )
     val CUBEMAP_PAYLOAD_HASHES: Map<String, String> = mapOf(
       "astronomy/clouds.ktx.xz" to "c25f90c91e0c89431227797d99b5618aa51f4181bdd6487731efc4b16bad8cdf",
       "astronomy/day.ktx.xz" to "cbb813b633ea0c0b93f486f9ae586b5a3fdb6f6ece4a85205f2cf8f070532b0f",

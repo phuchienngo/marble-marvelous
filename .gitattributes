@@ -3,5 +3,6 @@ assets/astronomy/*.ktx.xz filter=lfs diff=lfs merge=lfs -text
 assets/filament/*.filamat filter=lfs diff=lfs merge=lfs -text
 assets/earth/*.ktx filter=lfs diff=lfs merge=lfs -text
 assets/earth/*.ktx.xz filter=lfs diff=lfs merge=lfs -text
+assets/earth/day-map-pack/*.xz filter=lfs diff=lfs merge=lfs -text
 assets/earth/*.g3db filter=lfs diff=lfs merge=lfs -text
 assets/earth/*.mesh.xz filter=lfs diff=lfs merge=lfs -text

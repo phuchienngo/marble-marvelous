@@ -291,6 +291,14 @@ internal class FilamentEarthTextures private constructor(
       engine: Engine,
       assetPath: String
     ): Texture {
+      val seasonMask: Int? = FilamentEarthAssetPaths.seasonalPackMask(assetPath)
+      if (seasonMask != null && FilamentSeasonalDayMap.isAvailable(context.assets.list(FilamentSeasonalDayMap.DIRECTORY).orEmpty())) {
+        return FilamentSeasonalDayMap.open(seasonMask) openPart@{ path: String ->
+          return@openPart FilamentXzAssetStream(context.assets, path)
+        }.use textureData@{ input: FilamentSeasonalDayMap ->
+          return@textureData FilamentKtxCubeTextureArrayLoader.createTexture(engine, input)
+        }
+      }
       return FilamentXzAssetStream(context.assets, assetPath).use textureData@{ input: FilamentXzAssetStream ->
         return@textureData FilamentKtxCubeTextureArrayLoader.createTexture(engine, input)
       }
