@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.util.Log
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Engine
 import com.google.android.filament.Filament
 import com.google.android.filament.Texture
@@ -39,12 +40,21 @@ internal object FilamentRuntime {
     // This Galaxy S25 variant has lower graphics memory use with OpenGL.
     if (Build.MODEL == "SM-S931B" && Build.SOC_MODEL == "SM8750") {
       try {
-        return Engine.create(Engine.Backend.OPENGL)
+        return buildEngine(Engine.Backend.OPENGL)
       } catch (failure: IllegalStateException) {
         Log.w(TAG, "OpenGL engine creation failed, trying Vulkan", failure)
       }
     }
-    return Engine.create(Engine.Backend.VULKAN)
+    return buildEngine(Engine.Backend.VULKAN)
+  }
+
+  private fun buildEngine(backend: Engine.Backend): Engine {
+    val config: Engine.Config = Engine.Config()
+    // The wallpaper submits a globe, cloud shell and starfield on a single render thread.
+    config.jobSystemThreadCount = 1
+    // The views render directly to their surfaces with post-processing disabled.
+    val colorGrading: ColorGrading.Builder = ColorGrading.Builder().quality(ColorGrading.QualityLevel.LOW)
+    return Engine.Builder().backend(backend).config(config).colorGrading(colorGrading).build()
   }
 
   fun retainEngine(current: Engine) {

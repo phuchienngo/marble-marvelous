@@ -80,7 +80,7 @@ internal class FilamentEarthRenderer(
       val clearOptions: Renderer.ClearOptions = Renderer.ClearOptions()
       clearOptions.clear = true
       clearOptions.discard = true
-      clearOptions.clearColor = doubleArrayOf(0.0, 0.0, 0.0, 1.0)
+      clearOptions.clearColor = doubleArrayOf(0.0, 0.0, SPACE_BACKGROUND_BLUE, 1.0)
       renderer.clearOptions = clearOptions
 
       scene = cleanupStack.own(engine.createScene(), engine::destroyScene)
@@ -88,8 +88,6 @@ internal class FilamentEarthRenderer(
       view.scene = scene
       view.antiAliasing = View.AntiAliasing.NONE
       view.isPostProcessingEnabled = false
-
-      scene.skybox = assets.skybox
 
       cameraEntity = cleanupStack.own(entityManager.create(), entityManager::destroy)
       camera = engine.createCamera(cameraEntity)
@@ -418,6 +416,7 @@ internal class FilamentEarthRenderer(
   }
 
   companion object {
+    private const val SPACE_BACKGROUND_BLUE: Double = 0.012
     private const val CAMERA_FAR: Double = 20.0
     private const val CAMERA_FOV_DEGREES: Float = 20.0f
     private const val CAMERA_NEAR: Double = 0.1

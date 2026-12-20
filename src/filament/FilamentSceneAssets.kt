@@ -4,7 +4,6 @@ import android.content.Context
 import com.google.android.filament.Engine
 import com.google.android.filament.IndexBuffer
 import com.google.android.filament.Material
-import com.google.android.filament.Skybox
 import com.google.android.filament.VertexBuffer
 
 /** Fixed render resources shared by all scenes on the same Filament engine. */
@@ -17,11 +16,9 @@ internal class FilamentSceneAssets private constructor(
   val cloudMaterial: Material,
   val starsMaterial: Material,
   val starsVertices: VertexBuffer,
-  val starsIndices: IndexBuffer,
-  val skybox: Skybox
+  val starsIndices: IndexBuffer
 ) {
   fun destroy(engine: Engine) {
-    engine.destroySkybox(skybox)
     engine.destroyIndexBuffer(starsIndices)
     engine.destroyVertexBuffer(starsVertices)
     engine.destroyMaterial(starsMaterial)
@@ -51,8 +48,7 @@ internal class FilamentSceneAssets private constructor(
           cloudMaterial = material(FilamentEarthMaterial.CLOUD_SHELL_ASSET_PATH),
           starsMaterial = material(FilamentStars.MATERIAL_ASSET_PATH),
           starsVertices = FilamentStars.createVertexBuffer(engine, cleanup),
-          starsIndices = FilamentStars.createIndexBuffer(engine, cleanup),
-          skybox = cleanup.own(Skybox.Builder().color(0.0f, 0.0f, 0.012f, 1.0f).build(engine), engine::destroySkybox)
+          starsIndices = FilamentStars.createIndexBuffer(engine, cleanup)
         )
         cleanup.dismiss()
         return assets
