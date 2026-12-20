@@ -92,6 +92,11 @@ fragment {
     return mix(row.x, row.y, f.x);
   }
 
+  float opposingCloudCover(highp float3 n, highp float3 offset) {
+    return min(texture(materialParams_cloudMaskMap, n - offset, 1.6).r,
+               texture(materialParams_cloudMaskMap, n + offset, 1.6).r);
+  }
+
   float4 weatherClouds(highp float3 n, float3 tangentLight, float sun) {
     // Cloud fraction measures covered area, not optical thickness. Use broad
     // weather fronts to place clouds and retain variation even at 100% cover.
@@ -99,33 +104,39 @@ fragment {
     float neighborhood = texture(materialParams_cloudMaskMap, n, 2.4).r;
     float front = mix(observed, neighborhood, 0.30);
 
-    // Bridge narrow gaps when two nearby cloud samples enclose the point.
-    // Opposing pairs keep isolated clouds from expanding into open sky.
-    highp float3 across = tangentForNormal(n) * 0.012;
+    // Use two spans and four orientations to join small gaps inside a cloud
+    // group. Require nearby cloud cover so clear areas stay open.
+    highp float3 across = tangentForNormal(n);
     highp float3 along = cross(n, across);
-    float acrossCover = min(texture(materialParams_cloudMaskMap, n - across, 1.6).r,
-                            texture(materialParams_cloudMaskMap, n + across, 1.6).r);
-    float alongCover = min(texture(materialParams_cloudMaskMap, n - along, 1.6).r,
-                           texture(materialParams_cloudMaskMap, n + along, 1.6).r);
-    float gapCover = max(acrossCover, alongCover);
-    front += max(gapCover - front, 0.0) * smoothstep(0.22, 0.64, neighborhood) * 0.77;
+    float shortBridge = max(opposingCloudCover(n, across * 0.016),
+                            opposingCloudCover(n, along * 0.016));
+    float longBridge = max(opposingCloudCover(n, (across + along) * 0.017),
+                           opposingCloudCover(n, (across - along) * 0.017));
+    float bridge = mix(max(shortBridge, longBridge), min(shortBridge, longBridge), 0.22);
+    float support = smoothstep(0.19, 0.59, neighborhood) * smoothstep(0.26, 0.71, bridge);
+    front += max(bridge - front, 0.0) * support * 0.91;
+    float clusterCore = support * smoothstep(0.36, 0.76, front);
 
     float detail = sampleCloudDetail(n);
     float localMean = texture(materialParams_cloudDetailMap, n, 4.0).r;
-    float textureRelief = (detail - localMean) * 0.83 + (detail - 0.18) * 0.19;
+    float textureRelief = (detail - localMean) * mix(0.83, 0.56, clusterCore) + (detail - 0.18) * 0.19;
     // Rotate and perturb the support of the larger lobes to break up the grid.
     highp float3 p = n - (2.0 / 3.0) * (n.x + n.y + n.z);
     float fine = billows(p.zxy * 87.0) * 0.62 + billows(n * 192.0) * 0.38;
     highp float3 warped = p + (fine - 0.5) * 0.028;
-    float lobes = smoothstep(0.16, 0.86, billows(warped * 14.0));
-    float volume = 0.62 * lobes + 0.38 * billows(warped.yzx * 39.0);
+    float lobes = smoothstep(0.12, 0.88, billows(warped * 17.0));
+    float volume = mix(billows(warped.yzx * 39.0), lobes, mix(0.62, 0.72, clusterCore));
     float body = front * 0.70 - 0.15 + (volume - 0.5) * 1.30;
-    float density = body + (fine - 0.5) * 0.30 + textureRelief;
-    float coverage = smoothstep(0.02, 0.62, front) * smoothstep(0.09, 0.96, density);
+    float density = body + (fine - 0.5) * mix(0.30, 0.20, clusterCore) + textureRelief;
+    // Keep a continuous base inside dense groups. Height and lighting still
+    // vary across the base, so the joined clouds retain round lobes.
+    float coreCoverage = clusterCore * mix(0.28, 0.75, smoothstep(0.26, 0.86, lobes));
+    float coverage = smoothstep(0.02, 0.62, front)
+                   * max(smoothstep(0.09, 0.96, density), coreCoverage);
 
     // Dense clouds can be opaque while still showing relief. Compress the
     // tallest peaks smoothly so their lighting gradients survive full cover.
-    float relief = mix(body, density, 0.60);
+    float relief = mix(body, density, 0.60) + (lobes - 0.5) * clusterCore * 0.18;
     float peak = max(relief - 0.70, 0.0);
     float height = clamp(relief, 0.0, 0.70) + peak / (1.0 + 3.0 * peak);
 
@@ -137,7 +148,7 @@ fragment {
                 + dFdy(height) * dot(dy, tangentLight) / max(dot(dy, dy), 0.25);
     // Skylight keeps the shaded sides visible. Direct illumination falls off
     // with solar elevation, even on the fully daylit hemisphere.
-    float lit = saturate(0.16 + height * 0.82 - slope * 1.50);
+    float lit = saturate(0.16 + height * 0.82 - slope * mix(1.50, 2.10, clusterCore));
     float illumination = 0.60 + 0.40 * max(sun, 0.0);
     float3 color = mix(float3(0.48, 0.53, 0.60), float3(1.0), lit) * illumination;
     color *= mix(float3(0.80, 0.53, 0.40), float3(1.0), smoothstep(0.0, 0.36, sun));

@@ -186,8 +186,9 @@ supplies both density and detail. All wallpapers use the imported
 The surface and cloud shell switch together. In weather mode, the shader
 blends near-native MODIS samples with lower-resolution coverage. Contrast
 from the local texture and several scales of 3D noise give the clouds
-smaller features even where MODIS reports full cover. Opposing samples
-bridge small gaps within cloud groups while leaving isolated wisps intact.
+smaller features even where MODIS reports full cover. Opposing samples at
+two distances bridge small gaps inside cloud groups. Dense groups keep a
+continuous base whose height and lighting vary with the cloud lobes.
 A smooth roll-off preserves differences in height and shading. Low sunlight dims the
 cloud tops and the surface receives a soft shadow from the weather map.
 Cloud-top heights control the shadow offset where available. Optical thickness
