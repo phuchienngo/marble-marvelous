@@ -55,7 +55,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
     require(keyValueBytes >= 0 && keyValueBytes % METADATA_ALIGNMENT == 0) ktxHeader@{
       return@ktxHeader "Invalid KTX1 metadata length"
     }
-    stream.skipNBytes(keyValueBytes.toLong())
+    val tiled: Boolean = FilamentKtxTiles.readMetadata(stream, keyValueBytes)
 
     val format: Texture.InternalFormat = internalFormat(glInternalFormat)
     val compressedFormat: Texture.CompressedFormat = compressedFormat(glInternalFormat)
@@ -86,7 +86,14 @@ internal object FilamentKtxCubeTextureArrayLoader {
           return@ktxLevel "Invalid KTX1 face size at mip $level"
         }
         val uploadLayout: CubemapUploadLayout = cubemapUploadLayout(faceBytes)
-        FilamentUploadBuffers.readAndUpload(channel, uploadLayout.levelBytes) upload@{ buffer: ByteBuffer, release: Runnable ->
+        FilamentUploadBuffers.fillAndUpload(uploadLayout.levelBytes, fill = fillLevel@{ buffer: ByteBuffer ->
+          if (tiled && blocksPerSide > FilamentKtxTiles.TILE_BLOCKS) {
+            FilamentKtxTiles.readLevel(stream, buffer, blocksPerSide.toInt())
+          } else {
+            FilamentDirectBuffers.readFully(channel, buffer)
+          }
+          return@fillLevel
+        }) upload@{ buffer: ByteBuffer, release: Runnable ->
           setCubemapLevel(
             texture = texture,
             engine = engine,

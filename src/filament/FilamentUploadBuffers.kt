@@ -3,7 +3,6 @@ package com.phuchienngo.marblemarvelous.filament
 import android.os.SharedMemory
 import android.system.ErrnoException
 import java.nio.ByteBuffer
-import java.nio.channels.ReadableByteChannel
 
 internal object FilamentUploadBuffers {
   /**
@@ -18,9 +17,9 @@ internal object FilamentUploadBuffers {
     return@release
   }
 
-  fun readAndUpload(
-    channel: ReadableByteChannel,
+  fun fillAndUpload(
     length: Int,
+    fill: (ByteBuffer) -> Unit,
     upload: (ByteBuffer, Runnable) -> Unit
   ) {
     val mapping: ByteBuffer? = if (length >= MAPPED_UPLOAD_MIN_BYTES) {
@@ -38,7 +37,7 @@ internal object FilamentUploadBuffers {
       }
     }
     try {
-      FilamentDirectBuffers.readFully(channel, buffer)
+      fill(buffer)
       upload(buffer, release)
     } catch (failure: Throwable) {
       if (mapping != null) {

@@ -237,8 +237,10 @@ renderer keeps the last valid cache.
   (lock/unlock, app switches) — only the swap chain is recreated — and the
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an
   ANR during Surface teardown.
-- Bundled cubemaps are stored as XZ-compressed KTX files. The loader decompresses
-  each mip directly into its GPU upload buffer with a bounded XZ dictionary.
+- Bundled cubemaps are stored as XZ-compressed KTX files. The `MarbleCubemapLayout`
+  metadata entry marks assets stored in 32×32 ETC2 block tiles. The loader uses
+  a bounded XZ dictionary and restores the original block order directly into
+  each mip's GPU upload buffer.
 
 ## Native Libraries
 

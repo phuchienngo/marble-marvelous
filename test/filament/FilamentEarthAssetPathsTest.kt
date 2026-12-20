@@ -6,10 +6,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.tukaani.xz.XZInputStream
+import java.io.DataInputStream
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.Channels
+import java.nio.channels.ReadableByteChannel
+import java.security.MessageDigest
+import java.util.HexFormat
 
 class FilamentEarthAssetPathsTest {
   @Test
@@ -76,6 +81,36 @@ class FilamentEarthAssetPathsTest {
       bundledDayMaps,
       usedDayMaps
     )
+  }
+
+  @Test
+  fun packedCubemapsRestoreTheOriginalEtc2Blocks() {
+    for ((asset, expected) in CUBEMAP_PAYLOAD_HASHES) {
+      val file: File = File("assets/$asset")
+      if (asset.startsWith("astronomy/") && !file.isFile) {
+        continue
+      }
+      val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
+      DataInputStream(XZInputStream(file.inputStream().buffered())).use texture@{ input: DataInputStream ->
+        val header: ByteBuffer = ByteBuffer.wrap(input.readNBytes(64)).order(ByteOrder.LITTLE_ENDIAN)
+        val tiled: Boolean = FilamentKtxTiles.readMetadata(input, header.getInt(60))
+        val channel: ReadableByteChannel = Channels.newChannel(input)
+        for (level: Int in 0 until header.getInt(56)) {
+          val faceBlocks: Int = ((header.getInt(36) shr level) + 3) / 4
+          val faceBytes: Int = Integer.reverseBytes(input.readInt())
+          val payload: ByteBuffer = ByteBuffer.allocate(faceBytes * 6)
+          if (tiled && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
+            FilamentKtxTiles.readLevel(input, payload, faceBlocks)
+          } else {
+            FilamentDirectBuffers.readFully(channel, payload)
+          }
+          digest.update(payload)
+        }
+        assertEquals(-1, input.read())
+        return@texture
+      }
+      assertEquals(asset, expected, HexFormat.of().formatHex(digest.digest()))
+    }
   }
 
   @Test
@@ -162,5 +197,14 @@ class FilamentEarthAssetPathsTest {
   private companion object {
     const val DAY_MAP_PREFIX: String = "dayMap-"
     const val KTX_EXTENSION: String = ".ktx.xz"
+    val CUBEMAP_PAYLOAD_HASHES: Map<String, String> = mapOf(
+      "astronomy/clouds.ktx.xz" to "c25f90c91e0c89431227797d99b5618aa51f4181bdd6487731efc4b16bad8cdf",
+      "astronomy/day.ktx.xz" to "cbb813b633ea0c0b93f486f9ae586b5a3fdb6f6ece4a85205f2cf8f070532b0f",
+      "astronomy/night.ktx.xz" to "466e1f4a29fa589cb5cfe1cffc82dce9f65ae72dfb16e826b12e41dc3737a795",
+      "earth/dayMap-Spring-Fall.ktx.xz" to "e92284e25226dd127c22b4bca43f193c17910fd37e53db19b7048b2b55060a6d",
+      "earth/dayMap-Summer.ktx.xz" to "31972cfc972615e8b9378d5ee7d6e2fe3f5cc1837bd319ae56bab676ed717581",
+      "earth/dayMap-Winter.ktx.xz" to "617e39617940b97ed0ec9d80eecf0e23ff8754f0d225f1cee6072a19c3fb6893",
+      "earth/nightMap.ktx.xz" to "261e37d5a4044066c213d1aeea2d5a7c3443a342f45ceecf4f3cb3e2bb52c61e"
+    )
   }
 }
