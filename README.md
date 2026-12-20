@@ -29,7 +29,7 @@ are here" location marker.
 ## Requirements
 
 - Bazel 9.1.1 (pinned in `.bazelversion`).
-- Git LFS for the Astronomy textures.
+- Git LFS for textures, the Earth mesh, and precompiled Filament materials.
 - JDK 17 for the Bazel Kotlin/Java toolchains.
 - Android SDK API 36 installed (`android-36` platform and `36.0.0` build-tools).
 - Android NDK 25b+ installed (arm64 CC toolchain for the platform-based build).
@@ -37,7 +37,7 @@ are here" location marker.
 
 ## Build
 
-Fetch the Astronomy textures after cloning the repository:
+Fetch the binary assets after cloning the repository:
 
 ```sh
 git lfs install --local
@@ -88,8 +88,9 @@ is sufficient, and the app uses the time zone or region as a fallback.
   NASA cloud mask when available. This entry keeps the original Android
   service name so Android can still resolve it after an upgrade.
 
-All three use the NOAA aurora feed. Bazel packages the three ETC2 cubemaps from
-`assets/astronomy/` directly into the APK. Git LFS stores these files.
+All three use the NOAA aurora feed. Bazel packages the textures in
+`assets/astronomy/` and `assets/earth/`, the Earth mesh, and the compiled
+materials in `assets/filament/` directly into the APK. Git LFS stores these files.
 
 ## Test
 
