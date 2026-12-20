@@ -12,9 +12,7 @@ import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.tukaani.xz.XZInputStream
 import java.io.File
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.util.Calendar
@@ -259,10 +257,8 @@ internal class FilamentEarthTextures private constructor(
       engine: Engine,
       assetPath: String
     ): Texture {
-      return context.assets.open(assetPath).use packedTexture@{ asset: InputStream ->
-        return@packedTexture XZInputStream(asset, XZ_MEMORY_LIMIT_KIB).use textureData@{ input: XZInputStream ->
-          return@textureData FilamentKtxCubeTextureArrayLoader.createTexture(engine, input)
-        }
+      return FilamentCubemapStream(context.assets, assetPath).use textureData@{ input: FilamentCubemapStream ->
+        return@textureData FilamentKtxCubeTextureArrayLoader.createTexture(engine, input)
       }
     }
 
@@ -495,6 +491,5 @@ internal class FilamentEarthTextures private constructor(
     private const val MIP_AVERAGE_ROUNDING: Int = 2
     private const val MIP_SAMPLE_COUNT: Int = 4
     private const val UNSIGNED_BYTE_MASK: Int = 0xFF
-    private const val XZ_MEMORY_LIMIT_KIB: Int = 2048
   }
 }

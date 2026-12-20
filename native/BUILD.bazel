@@ -1,0 +1,18 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_import")
+
+exports_files(["xz_embedded.BUILD.bazel"])
+
+cc_binary(
+    name = "libmarble_xz.so",
+    srcs = ["cubemap_decoder.c"],
+    linkopts = ["-landroid", "-Wl,-z,max-page-size=16384"],
+    linkshared = True,
+    linkstatic = True,
+    deps = ["@xz_embedded//:decoder"],
+)
+
+cc_import(
+    name = "marble_xz",
+    shared_library = ":libmarble_xz.so",
+    visibility = ["//visibility:public"],
+)

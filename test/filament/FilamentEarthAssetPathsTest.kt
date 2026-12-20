@@ -93,14 +93,14 @@ class FilamentEarthAssetPathsTest {
       val digest: MessageDigest = MessageDigest.getInstance("SHA-256")
       DataInputStream(XZInputStream(file.inputStream().buffered())).use texture@{ input: DataInputStream ->
         val header: ByteBuffer = ByteBuffer.wrap(input.readNBytes(64)).order(ByteOrder.LITTLE_ENDIAN)
-        val tiled: Boolean = FilamentKtxTiles.readMetadata(input, header.getInt(60))
+        val layout: FilamentKtxTiles.Layout = FilamentKtxTiles.readMetadata(input, header.getInt(60))
         val channel: ReadableByteChannel = Channels.newChannel(input)
         for (level: Int in 0 until header.getInt(56)) {
           val faceBlocks: Int = ((header.getInt(36) shr level) + 3) / 4
           val faceBytes: Int = Integer.reverseBytes(input.readInt())
           val payload: ByteBuffer = ByteBuffer.allocate(faceBytes * 6)
-          if (tiled && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
-            FilamentKtxTiles.readLevel(input, payload, faceBlocks)
+          if (layout != FilamentKtxTiles.Layout.LINEAR && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
+            FilamentKtxTiles.readLevel(input, payload, faceBlocks, layout)
           } else {
             FilamentDirectBuffers.readFully(channel, payload)
           }

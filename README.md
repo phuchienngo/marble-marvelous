@@ -239,13 +239,15 @@ renderer keeps the last valid cache.
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an
   ANR during Surface teardown.
 - Bundled cubemaps are stored as XZ-compressed KTX files. The `MarbleCubemapLayout`
-  metadata entry marks assets stored in 32×32 ETC2 block tiles. The loader uses
-  a bounded XZ dictionary and restores the original block order directly into
-  each mip's GPU upload buffer.
+  metadata entry describes the order of the ETC2 blocks within each 32×32 tile.
+  The loader restores the original block order directly into each mip's GPU
+  upload buffer.
 
 ## Native Libraries
 
-The APK ships only the native libraries pulled by Filament for `arm64-v8a`.
+The `arm64-v8a` APK includes Filament and a streaming XZ decoder for the bundled
+cubemaps. The decoder builds from the pinned 0BSD sources in
+[XZ Embedded](https://tukaani.org/xz/embedded.html).
 Materials are precompiled with Filament `matc`, so the runtime APK does not
 include `filamat-android`.
 

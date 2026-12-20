@@ -1,0 +1,22 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+cc_library(
+    name = "decoder",
+    srcs = [
+        "linux/lib/xz/xz_crc32.c",
+        "linux/lib/xz/xz_crc64.c",
+        "linux/lib/xz/xz_dec_lzma2.c",
+        "linux/lib/xz/xz_dec_stream.c",
+        "linux/lib/xz/xz_sha256.c",
+    ],
+    hdrs = [
+        "linux/include/linux/xz.h",
+        "linux/lib/xz/xz_lzma2.h",
+        "linux/lib/xz/xz_private.h",
+        "linux/lib/xz/xz_stream.h",
+        "userspace/xz_config.h",
+    ],
+    defines = ["XZ_DEC_CONCATENATED", "XZ_DEC_DYNALLOC", "XZ_USE_CRC64", "XZ_USE_SHA256"],
+    includes = ["linux/include/linux", "userspace"],
+    visibility = ["//visibility:public"],
+)

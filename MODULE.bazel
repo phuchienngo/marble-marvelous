@@ -6,10 +6,21 @@ module(
 bazel_dep(name = "platforms", version = "1.0.0")
 bazel_dep(name = "rules_android", version = "0.7.3")
 bazel_dep(name = "rules_android_ndk", version = "0.1.5")
+bazel_dep(name = "rules_cc", version = "0.2.17")
 bazel_dep(name = "rules_kotlin", version = "2.4.0")
 bazel_dep(name = "rules_jvm_external", version = "7.0")
 bazel_dep(name = "rules_java", version = "9.6.1")
 bazel_dep(name = "bazel_skylib", version = "1.9.0")
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_archive(
+    name = "xz_embedded",
+    build_file = "//native:xz_embedded.BUILD.bazel",
+    sha256 = "971cb85cda03d4280c801671cf8f3fcbd7e1d194e90db6cc8fc4acc8f57a61dc",
+    strip_prefix = "xz-embedded-52f2742ffcc8e19ad8fed94c03b8b16337b28bd0",
+    type = "tar.gz",
+    urls = ["https://codeload.github.com/tukaani-project/xz-embedded/tar.gz/52f2742ffcc8e19ad8fed94c03b8b16337b28bd0"],
+)
 
 # ---------------------------------------------------------------------------
 # Maven dependencies (mirror of the old Gradle `dependencies { }` block).
@@ -63,11 +74,9 @@ use_repo(android_sdk_repository_extension, "androidsdk")
 register_toolchains("@androidsdk//:all")
 
 # ---------------------------------------------------------------------------
-# Android NDK. Provides the C/C++ toolchain that platform-based Android builds
-# (--android_platforms, replacing the deprecated --fat_apk_cpu) resolve for
-# os:android. The app has no first-party native code, but android_binary still
-# resolves a CC toolchain to handle Filament's prebuilt .so. The NDK path comes
-# from the ANDROID_NDK_HOME environment variable.
+# Android NDK. Provides the C/C++ toolchain for the cubemap decoder and the
+# Android binary's native library packaging. The NDK path comes from the
+# ANDROID_NDK_HOME environment variable.
 # ---------------------------------------------------------------------------
 android_ndk_repository_extension = use_extension(
     "@rules_android_ndk//:extension.bzl",
