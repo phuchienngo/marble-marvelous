@@ -9,12 +9,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
+import java.io.FileInputStream
 import java.time.LocalDate
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
@@ -78,6 +80,35 @@ class NasaCloudsTest {
     assertFalse(NasaClouds.isCacheCurrent(directory, date))
     assertNull(NasaClouds.readCache(cache, buffer, date))
     assertEquals(0, buffer.position())
+  }
+
+  @Test
+  fun rereadsTheSameCacheSnapshotAfterThePathIsReplaced() {
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val directory: File = createCacheDirectory()
+    val file: File = File(directory, "cache.r8")
+    val replacement: File = File(directory, "cache.tmp")
+    val original: ByteArray = byteArrayOf(1, 2, 3, 4, 5, 6)
+    file.writeBytes(date.toString().toByteArray(Charsets.US_ASCII) + original)
+    replacement.writeBytes(date.plusDays(1).toString().toByteArray(Charsets.US_ASCII) + ByteArray(NasaClouds.FACE_COUNT))
+    FileInputStream(file).use snapshot@{ input: FileInputStream ->
+      val buffer: ByteBuffer = ByteBuffer.allocate(NasaClouds.FACE_COUNT)
+      repeat(2) readPass@{ pass: Int ->
+        buffer.clear()
+        val decodedDate: LocalDate? = NasaClouds.readCacheFaces(input, 1, date) readFace@{
+            _: Int, reader: NasaClouds.CacheFaceReader ->
+          reader.readFace(buffer)
+          return@readFace
+        }
+        assertEquals(date, decodedDate)
+        assertArrayEquals(original, buffer.array())
+        if (pass == 0) {
+          Files.move(replacement.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        }
+        return@readPass
+      }
+      return@snapshot
+    }
   }
 
   @Test

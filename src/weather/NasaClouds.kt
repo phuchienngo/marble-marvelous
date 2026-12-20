@@ -16,6 +16,7 @@ import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -829,7 +830,22 @@ internal class NasaClouds {
       readFace: (Int, CacheFaceReader) -> Unit
     ): LocalDate? {
       return try {
-        readCacheContents(cacheFile) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
+        FileInputStream(cacheFile).use source@{ stream: FileInputStream ->
+          return@source readCacheFaces(stream, faceBytes, expectedDate, readFace)
+        }
+      } catch (_: IOException) {
+        null
+      }
+    }
+
+    internal inline fun readCacheFaces(
+      stream: FileInputStream,
+      faceBytes: Int,
+      expectedDate: LocalDate?,
+      readFace: (Int, CacheFaceReader) -> Unit
+    ): LocalDate? {
+      return try {
+        readCacheContents(stream) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
           val totalBytes: Int = faceBytes * FACE_COUNT
           if (!hasExpectedLength(rawLength, totalBytes) || (packed && totalBytes != NasaCloudProperties.FACE_BYTES)) {
             return@readFaces null
@@ -855,39 +871,49 @@ internal class NasaClouds {
     private inline fun <T> readCacheContents(
       file: File,
       read: (DataInputStream, Long?, Boolean) -> T
+    ): T = FileInputStream(file).use source@{ stream: FileInputStream ->
+      return@source readCacheContents(stream, read)
+    }
+
+    private inline fun <T> readCacheContents(
+      stream: FileInputStream,
+      read: (DataInputStream, Long?, Boolean) -> T
     ): T {
-      return FileInputStream(file).use source@{ stream: FileInputStream ->
-        val rawLength: Long = stream.channel.size()
-        val buffered: BufferedInputStream = stream.buffered()
-        val header: ByteArray = NasaCloudProperties.PACKED_HEADER
-        buffered.mark(header.size)
-        val prefix: ByteArray = buffered.readNBytes(header.size)
-        val split: Boolean = prefix.contentEquals(NasaCloudPropertyCache.MAGIC)
-        if (split) {
-          val payload: InputStream = NasaCloudPropertyCache.openPackedPayload(stream.channel, DataInputStream(buffered))
-          return@source DataInputStream(payload).use splitProperties@{ input: DataInputStream ->
-            return@splitProperties read(input, null, split)
-          }
+      stream.channel.position(0L)
+      val rawLength: Long = stream.channel.size()
+      // Each pass closes its decoder and leaves the cache snapshot open for the next pass.
+      val source: InputStream = object : FilterInputStream(stream) {
+        override fun close() = Unit
+      }
+      val buffered: BufferedInputStream = source.buffered()
+      val header: ByteArray = NasaCloudProperties.PACKED_HEADER
+      buffered.mark(header.size)
+      val prefix: ByteArray = buffered.readNBytes(header.size)
+      val split: Boolean = prefix.contentEquals(NasaCloudPropertyCache.MAGIC)
+      if (split) {
+        val payload: InputStream = NasaCloudPropertyCache.openPackedPayload(stream.channel, DataInputStream(buffered))
+        return DataInputStream(payload).use splitProperties@{ input: DataInputStream ->
+          return@splitProperties read(input, null, split)
         }
-        val packed: Boolean = prefix.contentEquals(header)
-        if (!packed) {
-          buffered.reset()
-        }
-        val compressed: Boolean = packed || (
-          prefix.size >= 2 && prefix[0] == GZIP_HEADER_FIRST_BYTE.toByte() && prefix[1] == GZIP_HEADER_SECOND_BYTE.toByte()
-          )
-        val content: InputStream = if (compressed) {
-          GZIPInputStream(buffered)
+      }
+      val packed: Boolean = prefix.contentEquals(header)
+      if (!packed) {
+        buffered.reset()
+      }
+      val compressed: Boolean = packed || (
+        prefix.size >= 2 && prefix[0] == GZIP_HEADER_FIRST_BYTE.toByte() && prefix[1] == GZIP_HEADER_SECOND_BYTE.toByte()
+        )
+      val content: InputStream = if (compressed) {
+        GZIPInputStream(buffered)
+      } else {
+        buffered
+      }
+      return DataInputStream(content).use contents@{ input: DataInputStream ->
+        return@contents read(input, if (compressed) {
+          null
         } else {
-          buffered
-        }
-        return@source DataInputStream(content).use contents@{ input: DataInputStream ->
-          return@contents read(input, if (compressed) {
-            null
-          } else {
-            rawLength
-          }, packed)
-        }
+          rawLength
+        }, packed)
       }
     }
 
