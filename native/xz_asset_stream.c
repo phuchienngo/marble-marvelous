@@ -3,15 +3,18 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "xz.h"
+
+#define INPUT_BUFFER_BYTES 8192
 
 struct xz_asset_stream {
     AAsset *asset;
     jobject assets;
     struct xz_dec *decoder;
     struct xz_buf buffers;
-    uint8_t input[32768];
+    uint8_t *input;
     bool input_finished;
     bool finished;
 };
@@ -23,11 +26,60 @@ static void throw_io(JNIEnv *env, const char *message) {
     }
 }
 
+static const uint8_t *stored_asset_buffer(AAsset *asset, size_t *size) {
+    off64_t start;
+    off64_t length = 0;
+    int fd = AAsset_openFileDescriptor64(asset, &start, &length);
+    if (fd < 0) {
+        return NULL;
+    }
+    close(fd);
+    if (length <= 0 || (uint64_t)length > SIZE_MAX) {
+        return NULL;
+    }
+    // For a stored APK entry, reuse the file-backed buffer owned by AAsset.
+    const uint8_t *buffer = AAsset_getBuffer(asset);
+    if (buffer != NULL) {
+        *size = (size_t)length;
+    }
+    return buffer;
+}
+
+static bool open_asset_input(JNIEnv *env, jobject assets, struct xz_asset_stream *stream) {
+    stream->assets = (*env)->NewGlobalRef(env, assets);
+    if (stream->assets == NULL) {
+        return false;
+    }
+    stream->buffers.in = stored_asset_buffer(stream->asset, &stream->buffers.in_size);
+    if (stream->buffers.in != NULL) {
+        stream->input_finished = true;
+        return true;
+    }
+
+    stream->input = malloc(INPUT_BUFFER_BYTES);
+    if (stream->input == NULL) {
+        return false;
+    }
+    stream->buffers.in = stream->input;
+    return true;
+}
+
+static void close_asset_stream(JNIEnv *env, struct xz_asset_stream *stream) {
+    if (stream->decoder != NULL) {
+        xz_dec_end(stream->decoder);
+    }
+    AAsset_close(stream->asset);
+    if (stream->assets != NULL) {
+        (*env)->DeleteGlobalRef(env, stream->assets);
+    }
+    free(stream->input);
+    free(stream);
+}
+
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
     (void)vm;
     (void)reserved;
     xz_crc32_init();
-    xz_crc64_init();
     return JNI_VERSION_1_6;
 }
 
@@ -55,19 +107,15 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_openNative(
 
     struct xz_asset_stream *stream = calloc(1, sizeof(*stream));
     if (stream != NULL) {
+        stream->asset = asset;
         stream->decoder = xz_dec_init(XZ_DYNALLOC, 2 * 1024 * 1024);
-        if (stream->decoder != NULL) {
-            stream->assets = (*env)->NewGlobalRef(env, assets);
-            if (stream->assets != NULL) {
-                stream->asset = asset;
-                stream->buffers.in = stream->input;
-                return (jlong)(intptr_t)stream;
-            }
-            xz_dec_end(stream->decoder);
+        if (stream->decoder != NULL && open_asset_input(env, assets, stream)) {
+            return (jlong)(intptr_t)stream;
         }
-        free(stream);
+        close_asset_stream(env, stream);
+    } else {
+        AAsset_close(asset);
     }
-    AAsset_close(asset);
     if (!(*env)->ExceptionCheck(env)) {
         throw_io(env, "Could not allocate XZ decoder");
     }
@@ -85,7 +133,7 @@ static jint read_asset(JNIEnv *env, struct xz_asset_stream *stream, uint8_t *out
     buffers->out_size = count;
     while (buffers->out_pos < buffers->out_size && !stream->finished) {
         if (buffers->in_pos == buffers->in_size && !stream->input_finished) {
-            int available = AAsset_read(stream->asset, stream->input, sizeof(stream->input));
+            int available = AAsset_read(stream->asset, stream->input, INPUT_BUFFER_BYTES);
             if (available < 0) {
                 throw_io(env, "Could not read bundled XZ asset");
                 return -1;
@@ -138,8 +186,5 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_closeNative(
         JNIEnv *env, jobject self, jlong handle) {
     (void)self;
     struct xz_asset_stream *stream = (struct xz_asset_stream *)(intptr_t)handle;
-    xz_dec_end(stream->decoder);
-    AAsset_close(stream->asset);
-    (*env)->DeleteGlobalRef(env, stream->assets);
-    free(stream);
+    close_asset_stream(env, stream);
 }

@@ -3,8 +3,12 @@ package com.phuchienngo.marblemarvelous.location
 import com.phuchienngo.marblemarvelous.permissions.LocationPermissions
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.nio.ByteBuffer
 
 class LocationFallbackTest {
   @Test
@@ -21,13 +25,20 @@ class LocationFallbackTest {
   }
 
   @Test
-  fun parsesCountryFallbackWithoutSerializationRuntime() {
-    val json: String = """{"VNM":["Vietnam",16.0,106.0]}"""
-
+  fun findsCountryCoordinatesInThePackedTable() {
+    val records: ByteArray = ByteBuffer.allocate(22)
+      .put("USA".encodeToByteArray())
+      .putFloat(38.0f)
+      .putFloat(-97.0f)
+      .put("VNM".encodeToByteArray())
+      .putFloat(16.1667f)
+      .putFloat(107.8333f)
+      .array()
     assertEquals(
-      GeoLocation(longitudeDegrees = 106.0f, latitudeDegrees = 16.0f),
-      UserLocationEarth.parseCountryLocation(json, "VNM")
+      GeoLocation(longitudeDegrees = 107.8333f, latitudeDegrees = 16.1667f),
+      UserLocationEarth.readCountryLocation(DataInputStream(ByteArrayInputStream(records)), "VNM")
     )
+    assertNull(UserLocationEarth.readCountryLocation(DataInputStream(ByteArrayInputStream(records)), "XXX"))
   }
 
   @Test

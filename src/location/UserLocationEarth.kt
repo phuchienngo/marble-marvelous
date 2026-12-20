@@ -8,7 +8,7 @@ import android.location.LocationManager
 import android.util.Log
 import com.phuchienngo.marblemarvelous.R
 import com.phuchienngo.marblemarvelous.permissions.LocationPermissions
-import java.io.BufferedReader
+import java.io.DataInputStream
 import java.util.Locale
 import java.util.TimeZone
 
@@ -17,7 +17,7 @@ internal class UserLocationEarth(
 ) {
   private val locationManager: LocationManager =
     context.getSystemService("location") as LocationManager
-  private var countriesJson: String? = null
+  private var countryFallback: Pair<String, GeoLocation?>? = null
 
   @SuppressLint("MissingPermission")
   @Suppress("ktlint:momo-kotlin-convention:no-scope-functions") // SharedPreferences.Editor.apply is an Android API.
@@ -71,20 +71,20 @@ internal class UserLocationEarth(
 
   private fun getCountryFallbackLocation(): GeoLocation? {
     return try {
-      if (countriesJson == null) {
-        countriesJson =
-          context.resources
-            .openRawResource(R.raw.countries)
-            .bufferedReader()
-            .use countryData@{ reader: BufferedReader ->
-              return@countryData reader.readText()
-            }
-      }
       val locale: Locale =
         context.resources.configuration.locales
           .get(0)
       val country: String = locale.isO3Country
-      parseCountryLocation(requireNotNull(countriesJson), country)
+      val cached: Pair<String, GeoLocation?>? = countryFallback
+      if (cached?.first == country) {
+        return cached.second
+      }
+      val location: GeoLocation? =
+        DataInputStream(context.resources.openRawResource(R.raw.countries).buffered()).use countryData@{ input: DataInputStream ->
+          return@countryData readCountryLocation(input, country)
+        }
+      countryFallback = country to location
+      location
     } catch (e: Exception) {
       Log.e(TAG, "Cannot load country fallback location", e)
       null
@@ -97,19 +97,28 @@ internal class UserLocationEarth(
       .getSharedPreferences("location", 0)
 
   companion object {
-    internal fun parseCountryLocation(
-      json: String,
+    internal fun readCountryLocation(
+      input: DataInputStream,
       country: String
     ): GeoLocation? {
-      val countryPattern: Regex =
-        Regex(
-          "\\\"${Regex.escape(country)}\\\"\\s*:\\s*\\[\\s*\\\"(?:\\\\.|[^\\\"])*\\\"\\s*," +
-            "\\s*(-?\\d+(?:\\.\\d+)?)\\s*,\\s*(-?\\d+(?:\\.\\d+)?)"
-        )
-      val match: MatchResult = countryPattern.find(json) ?: return null
-      val latitude: Float = match.groupValues[1].toFloatOrNull() ?: return null
-      val longitude: Float = match.groupValues[2].toFloatOrNull() ?: return null
-      return GeoLocation(longitudeDegrees = longitude, latitudeDegrees = latitude)
+      if (country.length != 3) {
+        return null
+      }
+      // Each record contains an ASCII ISO 3166-1 alpha-3 code and two big-endian floats.
+      val code: Int = (country[0].code shl 16) or (country[1].code shl Byte.SIZE_BITS) or country[2].code
+      while (true) {
+        val first: Int = input.read()
+        if (first < 0) {
+          return null
+        }
+        val record: Int = (first shl 16) or (input.readUnsignedByte() shl Byte.SIZE_BITS) or input.readUnsignedByte()
+        if (record == code) {
+          val latitude: Float = input.readFloat()
+          val longitude: Float = input.readFloat()
+          return GeoLocation(longitudeDegrees = longitude, latitudeDegrees = latitude)
+        }
+        input.skipNBytes(2L * Float.SIZE_BYTES)
+      }
     }
 
     private const val GMT_LONGITUDE: Float = 0.0f

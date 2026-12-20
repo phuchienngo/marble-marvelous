@@ -4,10 +4,8 @@ cc_library(
     name = "decoder",
     srcs = [
         "linux/lib/xz/xz_crc32.c",
-        "linux/lib/xz/xz_crc64.c",
         "linux/lib/xz/xz_dec_lzma2.c",
         "linux/lib/xz/xz_dec_stream.c",
-        "linux/lib/xz/xz_sha256.c",
     ],
     hdrs = [
         "linux/include/linux/xz.h",
@@ -17,7 +15,8 @@ cc_library(
         "userspace/xz_config.h",
     ],
     copts = ["-fvisibility=hidden"],
-    defines = ["XZ_DEC_CONCATENATED", "XZ_DEC_DYNALLOC", "XZ_USE_CRC64", "XZ_USE_SHA256"],
+    # Bundled XZ streams use CRC32, which the decoder always supports.
+    defines = ["XZ_DEC_CONCATENATED", "XZ_DEC_DYNALLOC"],
     includes = ["linux/include/linux", "userspace"],
     visibility = ["//visibility:public"],
 )
