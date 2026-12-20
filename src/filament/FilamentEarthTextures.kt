@@ -7,6 +7,7 @@ import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
 import com.phuchienngo.marblemarvelous.filament.FilamentRuntime.TextureLease
+import com.phuchienngo.marblemarvelous.filament.FilamentUploadBuffers.Upload
 import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.Dispatchers
@@ -15,7 +16,6 @@ import org.tukaani.xz.XZInputStream
 import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.time.LocalDate
 import java.util.Calendar
 import java.util.zip.CRC32
@@ -132,24 +132,29 @@ internal class FilamentEarthTextures private constructor(
         return retained
       }
     }
-    val cached: CachedFaces = readCloudFacesBuffer(context, previous?.signature, version) ?: return null
-    val mask: TextureLease = if (cached.maskMipBuffers != null) {
-      acquireCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cached.signature.coverage, cleanup)
-    } else {
-      requireNotNull(previous).mask
-    }
-    val propertyChecksum: Long? = cached.signature.properties
-    val properties: TextureLease? = when {
-      propertyChecksum == null -> null
-      cached.propertyMipBuffers == null -> requireNotNull(previous).properties
-      else -> {
-        acquireCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, propertyChecksum, cleanup)
+    val uploads: FilamentUploadBuffers.Batch = FilamentUploadBuffers.Batch()
+    try {
+      val cached: CachedFaces = readCloudFacesBuffer(context, previous?.signature, version, uploads) ?: return null
+      val mask: TextureLease = if (cached.maskMipBuffers != null) {
+        acquireCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cached.signature.coverage, cleanup)
+      } else {
+        requireNotNull(previous).mask
       }
+      val propertyChecksum: Long? = cached.signature.properties
+      val properties: TextureLease? = when {
+        propertyChecksum == null -> null
+        cached.propertyMipBuffers == null -> requireNotNull(previous).properties
+        else -> {
+          acquireCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, propertyChecksum, cleanup)
+        }
+      }
+      if (cached.version != null) {
+        residentWeather = ResidentWeather(cached.version, cached.signature)
+      }
+      return WeatherTextures(mask, properties, cached.signature)
+    } finally {
+      uploads.close()
     }
-    if (cached.version != null) {
-      residentWeather = ResidentWeather(cached.version, cached.signature)
-    }
-    return WeatherTextures(mask, properties, cached.signature)
   }
 
   private fun retainWeather(signature: WeatherSignature, cleanup: FailureCleanupStack): WeatherTextures? {
@@ -269,7 +274,8 @@ internal class FilamentEarthTextures private constructor(
     private suspend fun readCloudFacesBuffer(
       context: Context,
       previousSignature: WeatherSignature?,
-      version: WeatherCacheVersion?
+      version: WeatherCacheVersion?,
+      uploads: FilamentUploadBuffers.Batch
     ): CachedFaces? {
       return withContext(Dispatchers.IO) readWeather@{
         val directory: File = context.cacheDir
@@ -277,18 +283,18 @@ internal class FilamentEarthTextures private constructor(
         if (!coverageFile.isFile) {
           return@readWeather null
         }
-        val coverage: ByteBuffer = allocateBuffer(NasaClouds.CACHE_FACE_BYTES)
-        val date: LocalDate = NasaClouds.readCache(coverageFile, coverage, expectedDate = null)
+        val coverage: Upload = uploads.allocate(NasaClouds.CACHE_FACE_BYTES)
+        val date: LocalDate = NasaClouds.readCache(coverageFile, coverage.bytes, expectedDate = null)
           ?: return@readWeather null
-        coverage.flip()
+        coverage.bytes.flip()
 
-        val properties: ByteBuffer? = readProperties(directory, date)
+        val properties: Upload? = readProperties(directory, date, uploads)
         val propertiesChecksum: Long? = if (properties == null) {
           null
         } else {
-          checksumOf(properties)
+          checksumOf(properties.bytes)
         }
-        val signature: WeatherSignature = WeatherSignature(checksumOf(coverage), propertiesChecksum)
+        val signature: WeatherSignature = WeatherSignature(checksumOf(coverage.bytes), propertiesChecksum)
         if (signature == previousSignature) {
           return@readWeather null
         }
@@ -296,12 +302,12 @@ internal class FilamentEarthTextures private constructor(
           maskMipBuffers = if (signature.coverage == previousSignature?.coverage) {
             null
           } else {
-            createCloudMipBuffers(coverage, CloudTextureLayout.COVERAGE)
+            createCloudMipBuffers(coverage, CloudTextureLayout.COVERAGE, uploads)
           },
           propertyMipBuffers = if (properties == null || signature.properties == previousSignature?.properties) {
             null
           } else {
-            createCloudMipBuffers(properties, CloudTextureLayout.PROPERTIES)
+            createCloudMipBuffers(properties, CloudTextureLayout.PROPERTIES, uploads)
           },
           signature = signature,
           version = if (version != null && version == readCacheVersion(directory)) {
@@ -316,22 +322,22 @@ internal class FilamentEarthTextures private constructor(
     private fun readCacheVersion(directory: File): WeatherCacheVersion? =
       WeatherCacheVersion.read(NasaClouds.cacheFile(directory), NasaCloudProperties.cacheFile(directory))
 
-    private fun readProperties(directory: File, date: LocalDate): ByteBuffer? {
+    private fun readProperties(directory: File, date: LocalDate, uploads: FilamentUploadBuffers.Batch): Upload? {
       val file: File = NasaCloudProperties.cacheFile(directory)
       if (!file.isFile) {
         return null
       }
-      val buffer: ByteBuffer = allocateBuffer(NasaCloudProperties.FACE_BYTES)
-      if (NasaClouds.readCache(file, buffer, expectedDate = date) == null) {
+      val buffer: Upload = uploads.allocate(NasaCloudProperties.FACE_BYTES)
+      if (NasaClouds.readCache(file, buffer.bytes, expectedDate = date) == null) {
         return null
       }
-      buffer.flip()
+      buffer.bytes.flip()
       return buffer
     }
 
     private fun acquireCloudTexture(
       engine: Engine,
-      mipBuffers: List<ByteBuffer>,
+      mipBuffers: List<Upload>,
       layout: CloudTextureLayout,
       checksum: Long,
       cleanup: FailureCleanupStack
@@ -344,7 +350,7 @@ internal class FilamentEarthTextures private constructor(
 
     private fun uploadCloudTexture(
       engine: Engine,
-      mipBuffers: List<ByteBuffer>,
+      mipBuffers: List<Upload>,
       layout: CloudTextureLayout
     ): Texture {
       val texture: Texture = Texture
@@ -360,7 +366,10 @@ internal class FilamentEarthTextures private constructor(
       cleanup.own(texture, engine::destroyTexture)
       try {
         for (level: Int in mipBuffers.indices) {
-          setCubemapImage(texture, engine, level, layout, mipBuffers[level])
+          mipBuffers[level].submit setImage@{ buffer: ByteBuffer, release: Runnable ->
+            setCubemapImage(texture, engine, level, layout, buffer, release)
+            return@setImage
+          }
         }
         cleanup.dismiss()
         return texture
@@ -385,32 +394,35 @@ internal class FilamentEarthTextures private constructor(
     }
 
     private fun createCloudMipBuffers(
-      baseLevelBuffer: ByteBuffer,
-      layout: CloudTextureLayout
-    ): List<ByteBuffer> {
-      val mipBuffers: MutableList<ByteBuffer> = ArrayList(mipLevelCount(layout.faceSize))
+      baseLevelBuffer: Upload,
+      layout: CloudTextureLayout,
+      uploads: FilamentUploadBuffers.Batch
+    ): List<Upload> {
+      val mipBuffers: MutableList<Upload> = ArrayList(mipLevelCount(layout.faceSize))
       mipBuffers.add(baseLevelBuffer)
-      var sourceBuffer: ByteBuffer = baseLevelBuffer
+      var sourceBuffer: ByteBuffer = baseLevelBuffer.bytes
       var sourceFaceSize: Int = layout.faceSize
       while (sourceFaceSize > 1) {
-        val nextBuffer: ByteBuffer = downsampleCloudFaces(sourceBuffer, sourceFaceSize, layout.channels)
+        val faceSize: Int = sourceFaceSize / 2
+        val nextBuffer: Upload = uploads.allocate(NasaClouds.FACE_COUNT * faceSize * faceSize * layout.channels)
+        downsampleCloudFaces(sourceBuffer, nextBuffer.bytes, sourceFaceSize, layout.channels)
         mipBuffers.add(nextBuffer)
-        sourceBuffer = nextBuffer
-        sourceFaceSize /= 2
+        sourceBuffer = nextBuffer.bytes
+        sourceFaceSize = faceSize
       }
       return mipBuffers
     }
 
     internal fun downsampleCloudFaces(
       sourceBuffer: ByteBuffer,
+      targetBuffer: ByteBuffer,
       sourceFaceSize: Int,
       channels: Int
-    ): ByteBuffer {
+    ) {
       val targetFaceSize: Int = sourceFaceSize / 2
       val rowBytes: Int = sourceFaceSize * channels
       val sourceFaceBytes: Int = rowBytes * sourceFaceSize
       val samplesPerRow: Int = targetFaceSize * channels
-      val targetBuffer: ByteBuffer = allocateBuffer(NasaClouds.FACE_COUNT * targetFaceSize * samplesPerRow)
       for (faceIndex: Int in 0 until NasaClouds.FACE_COUNT) {
         val faceOffset: Int = faceIndex * sourceFaceBytes
         for (targetY: Int in 0 until targetFaceSize) {
@@ -428,13 +440,7 @@ internal class FilamentEarthTextures private constructor(
         }
       }
       targetBuffer.flip()
-      return targetBuffer
     }
-
-    private fun allocateBuffer(size: Int): ByteBuffer =
-      ByteBuffer
-        .allocateDirect(size)
-        .order(ByteOrder.nativeOrder())
 
     @Suppress("DEPRECATION")
     private fun setCubemapImage(
@@ -442,7 +448,8 @@ internal class FilamentEarthTextures private constructor(
       engine: Engine,
       level: Int,
       layout: CloudTextureLayout,
-      uploadBuffer: ByteBuffer
+      uploadBuffer: ByteBuffer,
+      release: Runnable
     ) {
       val descriptor: Texture.PixelBufferDescriptor =
         Texture.PixelBufferDescriptor(
@@ -451,9 +458,7 @@ internal class FilamentEarthTextures private constructor(
           Texture.Type.UBYTE,
           1
         )
-      // See FilamentUploadBuffers: the callback lets Filament release the upload
-      // buffer once the async GPU upload finishes.
-      descriptor.setCallback(null, FilamentUploadBuffers.RELEASE_AFTER_UPLOAD)
+      descriptor.setCallback(FilamentRuntime.renderHandler, release)
       val size: Int = layout.faceSize shr level
       val faceBytes: Int = size * size * layout.channels
       val faceOffsets: IntArray =
@@ -464,8 +469,8 @@ internal class FilamentEarthTextures private constructor(
     }
 
     private class CachedFaces(
-      val maskMipBuffers: List<ByteBuffer>?,
-      val propertyMipBuffers: List<ByteBuffer>?,
+      val maskMipBuffers: List<Upload>?,
+      val propertyMipBuffers: List<Upload>?,
       val signature: WeatherSignature,
       val version: WeatherCacheVersion?
     )

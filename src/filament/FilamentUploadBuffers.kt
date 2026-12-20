@@ -3,17 +3,10 @@ package com.phuchienngo.marblemarvelous.filament
 import android.os.SharedMemory
 import android.system.ErrnoException
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 internal object FilamentUploadBuffers {
-  /**
-   * Attaching a callback to a [com.google.android.filament.Texture.PixelBufferDescriptor]
-   * makes Filament retain the backing [java.nio.ByteBuffer] (via a JNI global
-   * reference) until the asynchronous GPU upload finishes, at which point it
-   * invokes this callback and drops the reference so the buffer can be
-   * reclaimed. No extra bookkeeping is required on our side, so the callback
-   * itself is a no-op.
-   */
-  val RELEASE_AFTER_UPLOAD: Runnable = Runnable release@{
+  private val RELEASE_AFTER_UPLOAD: Runnable = Runnable release@{
     return@release
   }
 
@@ -22,28 +15,58 @@ internal object FilamentUploadBuffers {
     fill: (ByteBuffer) -> Unit,
     upload: (ByteBuffer, Runnable) -> Unit
   ) {
-    val mapping: ByteBuffer? = if (length >= MAPPED_UPLOAD_MIN_BYTES) {
+    Upload(length).use staging@{ staging: Upload ->
+      fill(staging.bytes)
+      staging.submit(upload)
+      return@staging
+    }
+  }
+
+  class Batch : AutoCloseable {
+    private val uploads: MutableList<Upload> = mutableListOf()
+
+    fun allocate(length: Int): Upload {
+      val upload: Upload = Upload(length)
+      uploads.add(upload)
+      return upload
+    }
+
+    override fun close() {
+      for (upload: Upload in uploads) {
+        upload.close()
+      }
+      uploads.clear()
+    }
+  }
+
+  class Upload(length: Int) : AutoCloseable {
+    private var ownedMapping: ByteBuffer? = if (length >= MAPPED_UPLOAD_MIN_BYTES) {
       map(length)
     } else {
       null
     }
-    val buffer: ByteBuffer = mapping ?: ByteBuffer.allocateDirect(length)
-    val release: Runnable = if (mapping == null) {
-      RELEASE_AFTER_UPLOAD
-    } else {
-      Runnable unmap@{
-        SharedMemory.unmap(mapping)
-        return@unmap
+    val bytes: ByteBuffer = (ownedMapping ?: ByteBuffer.allocateDirect(length)).order(ByteOrder.nativeOrder())
+
+    // The caller sets this release callback on Filament's upload descriptor.
+    // Only uploads accepted by Filament transfer ownership of mapped pages.
+    fun submit(upload: (ByteBuffer, Runnable) -> Unit) {
+      val mapping: ByteBuffer? = ownedMapping
+      val release: Runnable = if (mapping == null) {
+        RELEASE_AFTER_UPLOAD
+      } else {
+        Runnable unmap@{
+          SharedMemory.unmap(mapping)
+          return@unmap
+        }
       }
+      upload(bytes, release)
+      ownedMapping = null
     }
-    try {
-      fill(buffer)
-      upload(buffer, release)
-    } catch (failure: Throwable) {
-      if (mapping != null) {
-        SharedMemory.unmap(mapping)
-      }
-      throw failure
+
+    override fun close() {
+      val mapping: ByteBuffer = ownedMapping ?: return
+      ownedMapping = null
+      SharedMemory.unmap(mapping)
     }
   }
 

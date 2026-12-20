@@ -151,7 +151,8 @@ class FilamentEarthAssetPathsTest {
       }
     }
     base.flip()
-    val mip: ByteBuffer = FilamentEarthTextures.downsampleCloudFaces(base, sourceFaceSize = 2, channels = 4)
+    val mip: ByteBuffer = ByteBuffer.allocate(24)
+    FilamentEarthTextures.downsampleCloudFaces(base, mip, sourceFaceSize = 2, channels = 4)
     assertEquals(24, mip.remaining())
     for (face: Int in 0 until 6) {
       for (channel: Int in 0 until 4) {
