@@ -95,7 +95,7 @@ class NasaCloudsTest {
       val buffer: ByteBuffer = ByteBuffer.allocate(NasaClouds.FACE_COUNT)
       repeat(2) readPass@{ pass: Int ->
         buffer.clear()
-        val decodedDate: LocalDate? = NasaClouds.readCacheFaces(input, 1, date) readFace@{
+        val decodedDate: LocalDate? = NasaClouds.readCacheFaces(input, 1, date, null) readFace@{
             _: Int, reader: NasaClouds.CacheFaceReader ->
           reader.readFace(buffer)
           return@readFace
@@ -188,6 +188,42 @@ class NasaCloudsTest {
       assertEquals(date, actualDate)
       assertEquals(expected.size, restored.position())
       assertArrayEquals(expected, restored.array())
+    }
+  }
+
+  @Test
+  fun readsOnlyTheAvailableCloudPropertyPair() {
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val file: File = NasaCloudProperties.cacheFile(createCacheDirectory())
+    val sampleCount: Int = NasaCloudProperties.PACKED_BYTES / 2
+    val samples: ByteArray = ByteArray(sampleCount) sample@{ index: Int ->
+      return@sample ((index / 13) % 256).toByte()
+    }
+    val expected: ByteArray = ByteArray(sampleCount * 2)
+    for (index in samples.indices) {
+      NasaCloudProperties.writeMeasurement(expected, index * 2, samples[index])
+    }
+    val restored: ByteBuffer = ByteBuffer.allocate(expected.size)
+    val faceBytes: Int = expected.size / NasaClouds.FACE_COUNT
+    for (product in NasaCloudProperties.Product.entries) {
+      if (product == NasaCloudProperties.Product.HEIGHT) {
+        writeSplitProperties(file, date, samples, null)
+      } else {
+        writeSplitProperties(file, date, null, samples)
+      }
+      FileInputStream(file).use snapshot@{ cache: FileInputStream ->
+        assertEquals(product, NasaCloudPropertyCache.readSingleProduct(cache))
+        restored.clear()
+        val actualDate: LocalDate? = NasaClouds.readCacheFaces(cache, faceBytes, date, product) face@{
+            _: Int, reader: NasaClouds.CacheFaceReader ->
+          reader.readFace(restored)
+          return@face
+        }
+        assertEquals(date, actualDate)
+        assertEquals(expected.size, restored.position())
+        assertArrayEquals(expected, restored.array())
+        return@snapshot
+      }
     }
   }
 

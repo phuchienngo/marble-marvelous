@@ -617,10 +617,10 @@ internal class NasaClouds {
     }
   }
 
-  internal class CacheFaceReader(input: DataInputStream, packed: Boolean, private val faceBytes: Int) {
+  internal class CacheFaceReader(input: DataInputStream, packedChannels: Int, private val faceBytes: Int) {
     private val channel: ReadableByteChannel = Channels.newChannel(input)
-    private val packedReader: NasaCloudProperties.PackedFaceReader? = if (packed) {
-      NasaCloudProperties.PackedFaceReader(input)
+    private val packedReader: NasaCloudProperties.PackedFaceReader? = if (packedChannels > 0) {
+      NasaCloudProperties.PackedFaceReader(input, packedChannels)
     } else {
       null
     }
@@ -863,7 +863,7 @@ internal class NasaClouds {
     ): LocalDate? {
       return try {
         FileInputStream(cacheFile).use source@{ stream: FileInputStream ->
-          return@source readCacheFaces(stream, faceBytes, expectedDate, readFace)
+          return@source readCacheFaces(stream, faceBytes, expectedDate, null, readFace)
         }
       } catch (_: IOException) {
         null
@@ -874,19 +874,26 @@ internal class NasaClouds {
       stream: FileInputStream,
       faceBytes: Int,
       expectedDate: LocalDate?,
+      singleProduct: NasaCloudProperties.Product?,
       readFace: (Int, CacheFaceReader) -> Unit
     ): LocalDate? {
       return try {
-        readCacheContents(stream) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
+        readCacheContents(stream, singleProduct) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
           val totalBytes: Int = faceBytes * FACE_COUNT
-          if (!hasExpectedLength(rawLength, totalBytes) || (packed && totalBytes != NasaCloudProperties.FACE_BYTES)) {
+          val packedChannels: Int = when {
+            !packed -> 0
+            singleProduct == null -> NasaCloudProperties.CHANNELS
+            else -> NasaCloudProperties.MEASUREMENT_CHANNELS
+          }
+          val packedFaceBytes: Int = NasaCloudProperties.FACE_SIZE * NasaCloudProperties.FACE_SIZE * packedChannels
+          if (!hasExpectedLength(rawLength, totalBytes) || (packed && faceBytes != packedFaceBytes)) {
             return@readFaces null
           }
           val date: LocalDate = readObservationDate(input) ?: return@readFaces null
           if (expectedDate != null && expectedDate != date) {
             return@readFaces null
           }
-          val reader: CacheFaceReader = CacheFaceReader(input, packed, faceBytes)
+          val reader: CacheFaceReader = CacheFaceReader(input, packedChannels, faceBytes)
           for (face in 0 until FACE_COUNT) {
             readFace(face, reader)
           }
@@ -904,11 +911,12 @@ internal class NasaClouds {
       file: File,
       read: (DataInputStream, Long?, Boolean) -> T
     ): T = FileInputStream(file).use source@{ stream: FileInputStream ->
-      return@source readCacheContents(stream, read)
+      return@source readCacheContents(stream, null, read)
     }
 
     private inline fun <T> readCacheContents(
       stream: FileInputStream,
+      singleProduct: NasaCloudProperties.Product?,
       read: (DataInputStream, Long?, Boolean) -> T
     ): T {
       stream.channel.position(0L)
@@ -923,10 +931,15 @@ internal class NasaClouds {
       val prefix: ByteArray = buffered.readNBytes(header.size)
       val split: Boolean = prefix.contentEquals(NasaCloudPropertyCache.MAGIC)
       if (split) {
-        val payload: InputStream = NasaCloudPropertyCache.openPackedPayload(stream.channel, DataInputStream(buffered))
+        val payload: InputStream = NasaCloudPropertyCache.openPackedPayload(
+          stream.channel, DataInputStream(buffered), singleProduct
+        )
         return DataInputStream(payload).use splitProperties@{ input: DataInputStream ->
           return@splitProperties read(input, null, split)
         }
+      }
+      if (singleProduct != null) {
+        throw IOException("Single-plane cloud textures require a split property cache")
       }
       val packed: Boolean = prefix.contentEquals(header)
       if (!packed) {

@@ -5,6 +5,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -19,6 +20,15 @@ import java.util.zip.GZIPInputStream
 
 /** Stores projected height and optical thickness as independently compressed planes. */
 internal object NasaCloudPropertyCache {
+  private class Header(val date: ByteArray, val heightBytes: Int, val thicknessBytes: Int) {
+    val singleProduct: NasaCloudProperties.Product?
+      get() = when {
+        heightBytes == 0 -> NasaCloudProperties.Product.OPTICAL_THICKNESS
+        thicknessBytes == 0 -> NasaCloudProperties.Product.HEIGHT
+        else -> null
+      }
+  }
+
   private const val DATE_BYTES: Int = 10
   private const val MAGIC_BYTES: Int = 4
   private const val HEADER_BYTES: Int = MAGIC_BYTES + DATE_BYTES + 2 * Int.SIZE_BYTES
@@ -47,18 +57,41 @@ internal object NasaCloudPropertyCache {
 
   fun openPackedPayload(
     file: FileChannel,
-    header: DataInputStream
+    input: DataInputStream,
+    singleProduct: NasaCloudProperties.Product?
   ): InputStream {
+    val header: Header = readHeader(file, input)
+    val planes: InputStream = when {
+      singleProduct == null -> PackedPlanes(file, header.heightBytes, header.thicknessBytes)
+      singleProduct != header.singleProduct -> throw IOException("Unexpected NASA cloud property plane")
+      else -> requireNotNull(openPlane(file, HEADER_BYTES.toLong(), header.heightBytes + header.thicknessBytes))
+    }
+    return SequenceInputStream(ByteArrayInputStream(header.date), planes)
+  }
+
+  fun readSingleProduct(stream: FileInputStream): NasaCloudProperties.Product? {
+    return try {
+      stream.channel.position(0L)
+      val input: DataInputStream = DataInputStream(stream)
+      if (!input.readNBytes(MAGIC_BYTES).contentEquals(MAGIC)) {
+        return null
+      }
+      readHeader(stream.channel, input).singleProduct
+    } catch (_: IOException) {
+      null
+    }
+  }
+
+  private fun readHeader(file: FileChannel, input: DataInputStream): Header {
     val date: ByteArray = ByteArray(DATE_BYTES)
-    header.readFully(date)
-    val heightBytes: Int = header.readInt()
-    val thicknessBytes: Int = header.readInt()
+    input.readFully(date)
+    val heightBytes: Int = input.readInt()
+    val thicknessBytes: Int = input.readInt()
     val storedBytes: Long = heightBytes.toLong() + thicknessBytes
     if (heightBytes < 0 || thicknessBytes < 0 || storedBytes <= 0 || HEADER_BYTES + storedBytes != file.size()) {
       throw IOException("Invalid NASA cloud property plane lengths")
     }
-    val planes: InputStream = PackedPlanes(file, heightBytes, thicknessBytes)
-    return SequenceInputStream(ByteArrayInputStream(date), planes)
+    return Header(date, heightBytes, thicknessBytes)
   }
 
   // The regular cache reader consumes alternating latitude-projected groups of heights and thickness.

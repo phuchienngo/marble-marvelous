@@ -48,7 +48,8 @@ internal object NasaCloudProperties {
   const val WIDTH: Int = 2048
   const val HEIGHT: Int = 1024
   const val FACE_SIZE: Int = 512
-  const val CHANNELS: Int = 4
+  const val MEASUREMENT_CHANNELS: Int = 2
+  const val CHANNELS: Int = 2 * MEASUREMENT_CHANNELS
   const val FACE_BYTES: Int = NasaClouds.FACE_COUNT * FACE_SIZE * FACE_SIZE * CHANNELS
   const val PACKED_BYTES: Int = FACE_BYTES / 2
   private const val ROW_BYTES: Int = FACE_SIZE * CHANNELS
@@ -98,22 +99,27 @@ internal object NasaCloudProperties {
     }
   }
 
-  class PackedFaceReader(private val input: DataInputStream) {
-    private val row: ByteArray = ByteArray(ROW_BYTES)
-    private val group: ByteArray = ByteArray(PACKED_GROUP_BYTES)
+  class PackedFaceReader(private val input: DataInputStream, private val channels: Int) {
+    private val row: ByteArray = ByteArray(FACE_SIZE * channels)
+    private val group: ByteArray = ByteArray(PLANE_BYTES * channels / MEASUREMENT_CHANNELS)
 
     fun readGroups(output: ByteBuffer) {
-      require(output.remaining() % DECODED_GROUP_BYTES == 0)
+      require(output.remaining() % (PLANE_BYTES * channels) == 0)
       while (output.hasRemaining()) {
         input.readFully(group)
         for (rowIndex: Int in 0 until ROWS_PER_GROUP) {
-          val rowOffset: Int = rowIndex * FACE_SIZE
-          for (x: Int in 0 until FACE_SIZE) {
-            val offset: Int = rowOffset + x
-            writeMeasurement(row, x * CHANNELS, group[offset])
-            writeMeasurement(row, x * CHANNELS + 2, group[PLANE_BYTES + offset])
-          }
+          decodeRow(rowIndex * FACE_SIZE)
           output.put(row)
+        }
+      }
+    }
+
+    private fun decodeRow(rowOffset: Int) {
+      for (x: Int in 0 until FACE_SIZE) {
+        val offset: Int = rowOffset + x
+        writeMeasurement(row, x * channels, group[offset])
+        if (channels == CHANNELS) {
+          writeMeasurement(row, x * channels + MEASUREMENT_CHANNELS, group[PLANE_BYTES + offset])
         }
       }
     }
