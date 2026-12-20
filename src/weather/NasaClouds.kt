@@ -12,16 +12,23 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
 import java.io.BufferedReader
+import java.io.DataInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
-import java.io.RandomAccessFile
+import java.io.OutputStream
 import java.net.URI
 import java.nio.ByteBuffer
+import java.nio.channels.Channels
+import java.nio.channels.ReadableByteChannel
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.HttpsURLConnection
@@ -76,9 +83,11 @@ constructor() {
     val directory: File = context.cacheDir
     val date: LocalDate = latestCompleteDate(LocalDate.now(ZoneOffset.UTC))
     val destination: File = NasaCloudProperties.cacheFile(directory)
-    if (!isCacheCurrent(directory, date) ||
-      isCacheCurrent(destination, date, NasaCloudProperties.FACE_BYTES)
-    ) {
+    if (!isCacheCurrent(directory, date)) {
+      return false
+    }
+    if (isCacheCurrent(destination, date, NasaCloudProperties.FACE_BYTES)) {
+      compressRawCache(destination, date, NasaCloudProperties.FACE_BYTES)
       return false
     }
     val height: ByteArray? = downloadProperty(context, date, NasaCloudProperties.Product.HEIGHT)
@@ -86,7 +95,7 @@ constructor() {
     if (height == null && thickness == null) {
       return false
     }
-    return writeCacheFile(destination, date) writeFace@{ index: Int, output: FileOutputStream ->
+    return writeCacheFile(destination, date) writeFace@{ index: Int, output: OutputStream ->
       NasaCloudProperties.writeFace(index, height, thickness, output)
       return@writeFace
     }
@@ -134,6 +143,7 @@ constructor() {
   private suspend fun generateCubeFacesOnce(context: Context): Boolean {
     val observationDate: LocalDate = latestCompleteDate(LocalDate.now(ZoneOffset.UTC))
     if (isCacheCurrent(context.cacheDir, observationDate)) {
+      compressRawCache(cacheFile(context.cacheDir), observationDate, CACHE_FACE_BYTES)
       Log.i(TAG, "Reusing complete NASA cloud cache for $observationDate")
       return false
     }
@@ -261,7 +271,7 @@ constructor() {
     directory: File,
     date: LocalDate,
     source: EquirectangularCloudSource
-  ): Boolean = writeCacheFile(cacheFile(directory), date) writeFace@{ faceIndex: Int, output: FileOutputStream ->
+  ): Boolean = writeCacheFile(cacheFile(directory), date) writeFace@{ faceIndex: Int, output: OutputStream ->
     writeSmoothedRawFace(faceIndex, source, output)
     return@writeFace
   }
@@ -269,18 +279,22 @@ constructor() {
   private suspend fun writeCacheFile(
     destination: File,
     date: LocalDate,
-    writeFace: (Int, FileOutputStream) -> Unit
+    writeFace: (Int, OutputStream) -> Unit
   ): Boolean {
     val temporary: File = File(destination.parentFile, destination.name + ".tmp")
     return try {
-      FileOutputStream(temporary).use writeFaces@{ outputStream: FileOutputStream ->
-        outputStream.write(date.toString().toByteArray(Charsets.US_ASCII))
-        for (faceIndex: Int in FACES.indices) {
-          currentCoroutineContext().ensureActive()
-          writeFace(faceIndex, outputStream)
+      FileOutputStream(temporary).use writeFile@{ file: FileOutputStream ->
+        GZIPOutputStream(file).use writeFaces@{ outputStream: GZIPOutputStream ->
+          outputStream.write(date.toString().toByteArray(Charsets.US_ASCII))
+          for (faceIndex: Int in FACES.indices) {
+            currentCoroutineContext().ensureActive()
+            writeFace(faceIndex, outputStream)
+          }
+          outputStream.finish()
+          file.fd.sync()
+          return@writeFaces
         }
-        outputStream.fd.sync()
-        return@writeFaces
+        return@writeFile
       }
       currentCoroutineContext().ensureActive()
       // Readers see the old file or the complete replacement.
@@ -295,10 +309,43 @@ constructor() {
     }
   }
 
+  private suspend fun compressRawCache(file: File, date: LocalDate, faceBytes: Int) {
+    val originalLength: Long = CACHE_HEADER_BYTES.toLong() + faceBytes
+    if (file.length() != originalLength) {
+      return
+    }
+    try {
+      DataInputStream(FileInputStream(file).buffered()).use rawCache@{ input: DataInputStream ->
+        val firstByte: Int = input.read()
+        if (firstByte == GZIP_HEADER_FIRST_BYTE || firstByte < 0) {
+          return@rawCache
+        }
+        input.skipNBytes((CACHE_HEADER_BYTES - 1).toLong())
+        val scratch: ByteArray = ByteArray(CACHE_COPY_BUFFER_BYTES)
+        val compressed: Boolean = writeCacheFile(file, date) writeFace@{ _: Int, output: OutputStream ->
+          var remaining: Int = faceBytes / FACE_COUNT
+          while (remaining > 0) {
+            val count: Int = minOf(remaining, scratch.size)
+            input.readFully(scratch, 0, count)
+            output.write(scratch, 0, count)
+            remaining -= count
+          }
+          return@writeFace
+        }
+        if (compressed) {
+          Log.i(TAG, "Compressed NASA cache ${file.name} from $originalLength to ${file.length()} bytes")
+        }
+        return@rawCache
+      }
+    } catch (failure: IOException) {
+      Log.w(TAG, "Could not open NASA cache for compression", failure)
+    }
+  }
+
   private fun writeSmoothedRawFace(
     faceIndex: Int,
     source: EquirectangularCloudSource,
-    outputStream: FileOutputStream
+    outputStream: OutputStream
   ) {
     var previousRow: ByteArray? = null
     var currentRow: ByteArray = sampleCloudRow(faceIndex, py = 0, source)
@@ -458,6 +505,9 @@ constructor() {
     internal const val FACE_COUNT: Int = 6
     private const val CACHE_HEADER_BYTES: Int = 10
     internal const val CACHE_FACE_BYTES: Int = FACE_COUNT * FACE * FACE
+    private const val CACHE_COPY_BUFFER_BYTES: Int = 8192
+    private const val GZIP_HEADER_FIRST_BYTE: Int = 0x1F
+    private const val GZIP_HEADER_SECOND_BYTE: Int = 0x8B
     private const val MAX_LOOKBACK_DAYS: Long = 1L
     private const val TARGET_COVERAGE_PERMILLE: Int = 995
     private const val MINIMUM_COVERAGE_PERMILLE: Int = 950
@@ -547,8 +597,15 @@ constructor() {
       faceBytes: Int
     ): Boolean =
       try {
-        RandomAccessFile(cacheFile, "r").use check@{ file: RandomAccessFile ->
-          return@check readObservationDate(file, faceBytes) == observationDate
+        readCacheContents(cacheFile) currentCache@{ input: DataInputStream, rawLength: Long? ->
+          if (!hasExpectedLength(rawLength, faceBytes) || readObservationDate(input) != observationDate) {
+            return@currentCache false
+          }
+          if (rawLength != null) {
+            return@currentCache true
+          }
+          input.skipNBytes(faceBytes.toLong())
+          return@currentCache input.read() == -1
         }
       } catch (_: IOException) {
         false
@@ -559,30 +616,68 @@ constructor() {
       buffer: ByteBuffer,
       expectedDate: LocalDate?
     ): LocalDate? {
-      return try {
-        RandomAccessFile(cacheFile, "r").use readFaces@{ file: RandomAccessFile ->
-          val date: LocalDate = readObservationDate(file, buffer.remaining()) ?: return@readFaces null
+      val position: Int = buffer.position()
+      val observation: LocalDate? = try {
+        readCacheContents(cacheFile) readFaces@{ input: DataInputStream, rawLength: Long? ->
+          if (!hasExpectedLength(rawLength, buffer.remaining())) {
+            return@readFaces null
+          }
+          val date: LocalDate = readObservationDate(input) ?: return@readFaces null
           if (expectedDate != null && expectedDate != date) {
             return@readFaces null
           }
+          val channel: ReadableByteChannel = Channels.newChannel(input)
           while (buffer.hasRemaining()) {
-            if (file.channel.read(buffer) < 0) {
+            if (channel.read(buffer) < 0) {
               return@readFaces null
             }
+          }
+          if (input.read() != -1) {
+            return@readFaces null
           }
           return@readFaces date
         }
       } catch (_: IOException) {
         null
       }
+      if (observation == null) {
+        buffer.position(position)
+      }
+      return observation
     }
 
-    private fun readObservationDate(file: RandomAccessFile, faceBytes: Int): LocalDate? {
-      if (file.length() != CACHE_HEADER_BYTES.toLong() + faceBytes) {
-        return null
+    private fun <T> readCacheContents(
+      file: File,
+      read: (DataInputStream, Long?) -> T
+    ): T {
+      return FileInputStream(file).use source@{ stream: FileInputStream ->
+        val rawLength: Long = stream.channel.size()
+        val buffered: BufferedInputStream = stream.buffered()
+        buffered.mark(2)
+        val compressed: Boolean = buffered.read() == GZIP_HEADER_FIRST_BYTE &&
+          buffered.read() == GZIP_HEADER_SECOND_BYTE
+        buffered.reset()
+        val content: InputStream = if (compressed) {
+          GZIPInputStream(buffered)
+        } else {
+          buffered
+        }
+        return@source DataInputStream(content).use contents@{ input: DataInputStream ->
+          return@contents read(input, if (compressed) {
+            null
+          } else {
+            rawLength
+          })
+        }
       }
+    }
+
+    private fun hasExpectedLength(rawLength: Long?, faceBytes: Int): Boolean =
+      rawLength == null || rawLength == CACHE_HEADER_BYTES.toLong() + faceBytes
+
+    private fun readObservationDate(input: DataInputStream): LocalDate? {
       val header: ByteArray = ByteArray(CACHE_HEADER_BYTES)
-      file.readFully(header)
+      input.readFully(header)
       return try {
         LocalDate.parse(String(header, Charsets.US_ASCII))
       } catch (_: java.time.format.DateTimeParseException) {

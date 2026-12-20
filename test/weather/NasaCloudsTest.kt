@@ -8,8 +8,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.util.zip.GZIPOutputStream
 
 class NasaCloudsTest {
   @Test
@@ -42,6 +44,34 @@ class NasaCloudsTest {
     assertEquals(date, NasaClouds.readCache(cache, faces, expectedDate = null))
     assertEquals(123, faces.get(0).toInt())
     assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.plusDays(1)))
+  }
+
+  @Test
+  fun readsCompressedCacheAndRejectsAnInvalidTrailer() {
+    val directory: File = createCacheDirectory()
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val cache: File = NasaClouds.cacheFile(directory)
+    val faces: ByteArray = ByteArray(NasaClouds.CACHE_FACE_BYTES)
+    faces[0] = 123
+    faces[faces.lastIndex] = 45
+    GZIPOutputStream(FileOutputStream(cache)).use writeCache@{ output: GZIPOutputStream ->
+      output.write(date.toString().toByteArray(Charsets.US_ASCII))
+      output.write(faces)
+      return@writeCache
+    }
+    val buffer: ByteBuffer = ByteBuffer.allocate(faces.size)
+    assertTrue(NasaClouds.isCacheCurrent(directory, date))
+    assertEquals(date, NasaClouds.readCache(cache, buffer, date))
+    assertTrue(faces.contentEquals(buffer.array()))
+
+    RandomAccessFile(cache, "rw").use corruptTrailer@{ file: RandomAccessFile ->
+      file.setLength(file.length() - 1)
+      return@corruptTrailer
+    }
+    buffer.clear()
+    assertFalse(NasaClouds.isCacheCurrent(directory, date))
+    assertNull(NasaClouds.readCache(cache, buffer, date))
+    assertEquals(0, buffer.position())
   }
 
   @Test
