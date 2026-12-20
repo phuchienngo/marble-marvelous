@@ -39,7 +39,8 @@ internal class FilamentEarthRenderer(
   context: Context,
   private val isPreview: Boolean,
   private val style: EarthStyle,
-  private val userLocation: UserLocationEarth
+  private val userLocation: UserLocationEarth,
+  private val motionClock: FilamentEarthMotionClock
 ) {
   private val engine: Engine
   private val entityManager: EntityManager
@@ -65,7 +66,6 @@ internal class FilamentEarthRenderer(
   private var cameraAspectRatio: Float = 1.0f
   private var cameraVerticalFovDegrees: Float = CAMERA_FOV_DEGREES
   private var cameraNeedsUpdate: Boolean = true
-  private val motionClock: FilamentEarthMotionClock = FilamentEarthMotionClock()
   private var lastDateSampleMillis: Long = 0L
   private var cachedUtcDayRatio: Float = 0.0f
   private val earthTransform: FloatArray =
@@ -250,6 +250,8 @@ internal class FilamentEarthRenderer(
       surface = materialInstance,
       shell = cloudMaterialInstance
     )
+
+  fun hasWeather(): Boolean = earthTextures.hasWeather
 
   fun destroy() {
     detachSurface()

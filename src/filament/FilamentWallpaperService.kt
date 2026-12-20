@@ -40,12 +40,22 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     @Volatile
     private var surfaceGeneration: Int = 0
     private var attachedGeneration: Int? = null
+    private var lastSurface: WallpaperSurface? = null
+    private val motionClock: FilamentEarthMotionClock = FilamentEarthMotionClock()
     private var renderer: FilamentEarthRenderer? = null
     private var frameScheduled = false
     private var frameFailed = false
     private var loadedRevision: Int? = null
+    private var waitForCachedWeather: Boolean = false
     private var isDestroyed = false
     private var isVisible = false
+    private val releaseHiddenRenderer: Runnable = Runnable releaseHidden@{
+      if (!isVisible) {
+        waitForCachedWeather = waitForCachedWeather || renderer?.hasWeather() == true
+        destroyRenderer()
+      }
+      return@releaseHidden
+    }
     private val refreshRegistration: WallpaperRefreshRegistration =
       WallpaperRefreshRegistration(
         start = ::startRefresh,
@@ -61,11 +71,10 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
 
     override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
       super.onSurfaceChanged(holder, format, width, height)
-      val surface: Surface = holder.surface
-      val generation: Int = surfaceGeneration
-      val preview: Boolean = isPreview
+      val surface: WallpaperSurface = WallpaperSurface(holder.surface, surfaceGeneration, width, height, isPreview)
       renderHandler.post changeSurface@{
-        updateSurface(surface, generation, width, height, preview)
+        lastSurface = surface
+        updateSurface(surface)
         return@changeSurface
       }
     }
@@ -82,6 +91,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       surfaceGeneration++
       clearSurfaceFrameRate(holder.surface)
       renderHandler.post destroySurface@{
+        lastSurface = null
         attachedGeneration = null
         stopFrameLoop()
         detachSurface()
@@ -93,10 +103,17 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     override fun onVisibilityChanged(visible: Boolean) {
       super.onVisibilityChanged(visible)
       renderHandler.post changeVisibility@{
+        renderHandler.removeCallbacks(releaseHiddenRenderer)
         isVisible = visible
         renderer?.setPaused(!visible)
         if (visible) {
           frameFailed = false
+          val surface: WallpaperSurface? = lastSurface
+          if (renderer == null && surface != null) {
+            updateSurface(surface)
+          }
+        } else {
+          scheduleHiddenRelease()
         }
         refreshRegistration.updateVisibility(visible && renderer != null)
         updateFrameLoop()
@@ -108,16 +125,12 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       surfaceGeneration++
       renderHandler.post destroyEngine@{
         isDestroyed = true
+        lastSurface = null
         stopFrameLoop()
+        renderHandler.removeCallbacks(releaseHiddenRenderer)
         refreshRegistration.close()
         refreshScope.cancel()
-        try {
-          renderer?.destroy()
-        } catch (throwable: Throwable) {
-          Log.e(TAG, "Failed to destroy Filament renderer", throwable)
-        } finally {
-          renderer = null
-        }
+        destroyRenderer()
         return@destroyEngine
       }
       super.onDestroy()
@@ -133,35 +146,33 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       }
     }
 
-    private fun updateSurface(
-      surface: Surface,
-      generation: Int,
-      width: Int,
-      height: Int,
-      preview: Boolean
-    ) {
-      if (isDestroyed || generation != surfaceGeneration || !surface.isValid) {
+    private fun updateSurface(state: WallpaperSurface) {
+      val surface: Surface = state.surface
+      if (isDestroyed || state.generation != surfaceGeneration || !surface.isValid) {
         return
       }
       frameFailed = false
-      val currentRenderer: FilamentEarthRenderer = ensureRenderer(preview) ?: return
-      if (generation != surfaceGeneration || !surface.isValid) {
+      val currentRenderer: FilamentEarthRenderer = ensureRenderer(state.preview) ?: return
+      if (state.generation != surfaceGeneration || !surface.isValid) {
+        scheduleHiddenRelease()
         return
       }
       try {
         currentRenderer.attachSurface(surface)
-        currentRenderer.resize(width, height)
+        currentRenderer.resize(state.width, state.height)
         setSurfaceFrameRate(surface, TARGET_FPS.toFloat())
-        attachedGeneration = generation
+        attachedGeneration = state.generation
       } catch (throwable: Throwable) {
         Log.e(TAG, "Failed to attach Filament surface", throwable)
         attachedGeneration = null
         stopFrameLoop()
         detachSurface()
+        scheduleHiddenRelease()
         return
       }
       renderOnce()
       updateFrameLoop()
+      scheduleHiddenRelease()
     }
 
     private fun ensureRenderer(preview: Boolean): FilamentEarthRenderer? {
@@ -175,7 +186,8 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
             context = applicationContext,
             isPreview = preview,
             style = style,
-            userLocation = userLocationEarth
+            userLocation = userLocationEarth,
+            motionClock = motionClock
           )
         newRenderer.setPaused(!isVisible)
         renderer = newRenderer
@@ -231,15 +243,26 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     private suspend fun reloadCloudMaskAndRender(): Boolean {
       val currentRenderer: FilamentEarthRenderer = renderer ?: return false
       return try {
-        if (currentRenderer.reloadCloudMask(applicationContext)) {
-          renderOnce()
-        }
+        val changed: Boolean = currentRenderer.reloadCloudMask(applicationContext)
+        renderWeatherFrame(changed)
         true
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
         Log.e(TAG, "Failed to reload NASA cloud texture", failure)
+        renderWeatherFrame(changed = false)
         false
+      }
+    }
+
+    private fun renderWeatherFrame(changed: Boolean) {
+      val wasWaiting: Boolean = waitForCachedWeather
+      waitForCachedWeather = false
+      if (changed || wasWaiting) {
+        renderOnce()
+      }
+      if (wasWaiting) {
+        updateFrameLoop()
       }
     }
 
@@ -287,7 +310,26 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     }
 
     private fun canRender(): Boolean =
-      !isDestroyed && !frameFailed && attachedGeneration == surfaceGeneration && isVisible && renderer != null
+      !isDestroyed && !frameFailed && !waitForCachedWeather &&
+        attachedGeneration == surfaceGeneration && isVisible && renderer != null
+
+    private fun scheduleHiddenRelease() {
+      if (!isVisible && renderer != null && !renderHandler.hasCallbacks(releaseHiddenRenderer)) {
+        renderHandler.postDelayed(releaseHiddenRenderer, HIDDEN_RENDERER_DELAY_MILLIS)
+      }
+    }
+
+    private fun destroyRenderer() {
+      val currentRenderer: FilamentEarthRenderer = renderer ?: return
+      renderer = null
+      attachedGeneration = null
+      loadedRevision = null
+      try {
+        currentRenderer.destroy()
+      } catch (throwable: Throwable) {
+        Log.e(TAG, "Failed to destroy Filament renderer", throwable)
+      }
+    }
 
     private fun setSurfaceFrameRate(surface: Surface, frameRate: Float) {
       if (!surface.isValid) {
@@ -304,8 +346,17 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     }
   }
 
+  private data class WallpaperSurface(
+    val surface: Surface,
+    val generation: Int,
+    val width: Int,
+    val height: Int,
+    val preview: Boolean
+  )
+
   companion object {
     private const val CLEAR_SURFACE_FRAME_RATE: Float = 0.0f
+    private const val HIDDEN_RENDERER_DELAY_MILLIS: Long = 30_000L
     private const val MILLIS_PER_SECOND: Long = 1000L
     private const val TAG: String = "FilamentWallpaper"
     private const val TARGET_FPS: Int = 18

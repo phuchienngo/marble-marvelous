@@ -225,6 +225,9 @@ renderer keeps the last valid cache.
   without extra vsync wake-ups.
 - Rendering and cloud/aurora refresh coroutines stop when the wallpaper is hidden.
   A single thread owns the Vulkan engine and its renderers.
+- After 30 seconds hidden, a renderer releases its GPU resources. On return,
+  it resumes the globe motion and restores previously displayed NASA clouds
+  before drawing a new frame.
 - The engine and its GPU resources are retained across surface loss
   (lock/unlock, app switches) — only the swap chain is recreated — and the
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an

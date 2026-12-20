@@ -28,6 +28,8 @@ internal class FilamentEarthTextures private constructor(
 ) {
   private val sampler: TextureSampler = createSampler()
   private var weather: WeatherTextures? = null
+  val hasWeather: Boolean
+    get() = weather != null
 
   fun bind(materialInstance: MaterialInstance) {
     materialInstance.setParameter(FilamentEarthMaterial.ASTRONOMY, usesAstronomyTextures)
