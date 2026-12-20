@@ -45,15 +45,20 @@ internal object FilamentRuntime {
   }
 
   fun acquireTexture(key: String, load: () -> Texture): TextureLease {
-    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
-    val existing: TextureEntry? = sharedTextures[key]
-    if (existing != null) {
-      existing.references++
-      return TextureLease(existing.texture, key)
+    val retained: TextureLease? = retainTexture(key)
+    if (retained != null) {
+      return retained
     }
     val texture: Texture = load()
     sharedTextures[key] = TextureEntry(texture)
     return TextureLease(texture, key)
+  }
+
+  fun retainTexture(key: String): TextureLease? {
+    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    val existing: TextureEntry = sharedTextures[key] ?: return null
+    existing.references++
+    return TextureLease(existing.texture, key)
   }
 
   private fun releaseTexture(key: String) {

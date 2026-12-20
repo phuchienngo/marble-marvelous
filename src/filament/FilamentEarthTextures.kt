@@ -61,24 +61,10 @@ internal class FilamentEarthTextures private constructor(
       return false
     }
     val previous: WeatherTextures? = weather
-    val cached: CachedFaces = readCloudFacesBuffer(context, previous?.signature) ?: return false
     val cleanup: FailureCleanupStack = FailureCleanupStack()
     val next: WeatherTextures
     try {
-      val mask: TextureLease = if (cached.maskMipBuffers != null) {
-        acquireCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cached.signature.coverage, cleanup)
-      } else {
-        requireNotNull(previous).mask
-      }
-      val propertyChecksum: Long? = cached.signature.properties
-      val properties: TextureLease? = when {
-        propertyChecksum == null -> null
-        cached.propertyMipBuffers == null -> requireNotNull(previous).properties
-        else -> {
-          acquireCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, propertyChecksum, cleanup)
-        }
-      }
-      next = WeatherTextures(mask, properties, cached.signature)
+      next = acquireWeather(context, engine, previous, cleanup) ?: return false
       cleanup.register restoreSurface@{
         bindWeather(surface, previous)
         return@restoreSurface
@@ -126,11 +112,74 @@ internal class FilamentEarthTextures private constructor(
     val signature: WeatherSignature
   )
 
+  private suspend fun acquireWeather(
+    context: Context,
+    engine: Engine,
+    previous: WeatherTextures?,
+    cleanup: FailureCleanupStack
+  ): WeatherTextures? {
+    val version: WeatherCacheVersion? = withContext(Dispatchers.IO) cacheVersion@{
+      return@cacheVersion readCacheVersion(context.cacheDir)
+    }
+    val shared: ResidentWeather? = residentWeather
+    if (version != null && shared != null && version == shared.version) {
+      if (previous?.signature == shared.signature) {
+        return null
+      }
+      val retained: WeatherTextures? = retainWeather(shared.signature, cleanup)
+      if (retained != null) {
+        Log.i(TAG, "Reused resident NASA cloud textures")
+        return retained
+      }
+    }
+    val cached: CachedFaces = readCloudFacesBuffer(context, previous?.signature, version) ?: return null
+    val mask: TextureLease = if (cached.maskMipBuffers != null) {
+      acquireCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cached.signature.coverage, cleanup)
+    } else {
+      requireNotNull(previous).mask
+    }
+    val propertyChecksum: Long? = cached.signature.properties
+    val properties: TextureLease? = when {
+      propertyChecksum == null -> null
+      cached.propertyMipBuffers == null -> requireNotNull(previous).properties
+      else -> {
+        acquireCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, propertyChecksum, cleanup)
+      }
+    }
+    if (cached.version != null) {
+      residentWeather = ResidentWeather(cached.version, cached.signature)
+    }
+    return WeatherTextures(mask, properties, cached.signature)
+  }
+
+  private fun retainWeather(signature: WeatherSignature, cleanup: FailureCleanupStack): WeatherTextures? {
+    val mask: TextureLease = FilamentRuntime.retainTexture(
+      CloudTextureLayout.COVERAGE.key(signature.coverage)
+    ) ?: return null
+    val checksum: Long? = signature.properties
+    val properties: TextureLease? = if (checksum == null) {
+      null
+    } else {
+      FilamentRuntime.retainTexture(CloudTextureLayout.PROPERTIES.key(checksum))
+    }
+    if (checksum != null && properties == null) {
+      mask.release()
+      return null
+    }
+    cleanup.own(mask, TextureLease::release)
+    if (properties != null) {
+      cleanup.own(properties, TextureLease::release)
+    }
+    return WeatherTextures(mask, properties, signature)
+  }
+
   companion object {
     private const val TAG: String = "FilamentEarthTextures"
     internal val SURFACE_MIN_FILTER: TextureSampler.MinFilter =
       TextureSampler.MinFilter.LINEAR_MIPMAP_LINEAR
     internal const val SURFACE_ANISOTROPY: Float = 4.0f
+    // Metadata only. GPU resources still belong to live renderer leases.
+    private var residentWeather: ResidentWeather? = null
 
     // Only Seasonal replaces its initial cloud texture with the NASA cache.
     fun create(context: Context, engine: Engine, style: EarthStyle): FilamentEarthTextures {
@@ -219,7 +268,8 @@ internal class FilamentEarthTextures private constructor(
      */
     private suspend fun readCloudFacesBuffer(
       context: Context,
-      previousSignature: WeatherSignature?
+      previousSignature: WeatherSignature?,
+      version: WeatherCacheVersion?
     ): CachedFaces? {
       return withContext(Dispatchers.IO) readWeather@{
         val directory: File = context.cacheDir
@@ -253,10 +303,18 @@ internal class FilamentEarthTextures private constructor(
           } else {
             createCloudMipBuffers(properties, CloudTextureLayout.PROPERTIES)
           },
-          signature = signature
+          signature = signature,
+          version = if (version != null && version == readCacheVersion(directory)) {
+            version
+          } else {
+            null
+          }
         )
       }
     }
+
+    private fun readCacheVersion(directory: File): WeatherCacheVersion? =
+      WeatherCacheVersion.read(NasaClouds.cacheFile(directory), NasaCloudProperties.cacheFile(directory))
 
     private fun readProperties(directory: File, date: LocalDate): ByteBuffer? {
       val file: File = NasaCloudProperties.cacheFile(directory)
@@ -278,7 +336,7 @@ internal class FilamentEarthTextures private constructor(
       checksum: Long,
       cleanup: FailureCleanupStack
     ): TextureLease {
-      val lease: TextureLease = FilamentRuntime.acquireTexture("nasa/${layout.name}/$checksum") uploadCloud@{
+      val lease: TextureLease = FilamentRuntime.acquireTexture(layout.key(checksum)) uploadCloud@{
         return@uploadCloud uploadCloudTexture(engine, mipBuffers, layout)
       }
       return cleanup.own(lease, TextureLease::release)
@@ -408,10 +466,13 @@ internal class FilamentEarthTextures private constructor(
     private class CachedFaces(
       val maskMipBuffers: List<ByteBuffer>?,
       val propertyMipBuffers: List<ByteBuffer>?,
-      val signature: WeatherSignature
+      val signature: WeatherSignature,
+      val version: WeatherCacheVersion?
     )
 
     private data class WeatherSignature(val coverage: Long, val properties: Long?)
+
+    private data class ResidentWeather(val version: WeatherCacheVersion, val signature: WeatherSignature)
 
     private enum class CloudTextureLayout(
       val faceSize: Int,
@@ -420,7 +481,9 @@ internal class FilamentEarthTextures private constructor(
       val format: Texture.Format
     ) {
       COVERAGE(NasaClouds.FACE, 1, Texture.InternalFormat.R8, Texture.Format.R),
-      PROPERTIES(NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS, Texture.InternalFormat.RGBA8, Texture.Format.RGBA)
+      PROPERTIES(NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS, Texture.InternalFormat.RGBA8, Texture.Format.RGBA);
+
+      fun key(checksum: Long): String = "nasa/$name/$checksum"
     }
 
     internal val CLOUD_MASK_TEXTURE_TARGET: Texture.Sampler = Texture.Sampler.SAMPLER_CUBEMAP

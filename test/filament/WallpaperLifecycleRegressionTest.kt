@@ -1,9 +1,47 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.FileTime
 
 class WallpaperLifecycleRegressionTest {
+  @Test
+  fun atomicWeatherCacheReplacementInvalidatesResidentTextures() {
+    val directory: Path = Files.createTempDirectory("weather-cache-test")
+    try {
+      val modified: FileTime = FileTime.fromMillis(1_700_000_000_000L)
+      val coverage: Path = Files.write(directory.resolve("coverage"), byteArrayOf(1))
+      val properties: Path = Files.write(directory.resolve("properties"), byteArrayOf(2))
+      Files.setLastModifiedTime(properties, modified)
+
+      val original: WeatherCacheVersion? = WeatherCacheVersion.read(coverage.toFile(), properties.toFile())
+      assertNotNull(original)
+      assertEquals(original, WeatherCacheVersion.read(coverage.toFile(), properties.toFile()))
+
+      val replacement: Path = Files.write(directory.resolve("replacement"), byteArrayOf(3))
+      Files.setLastModifiedTime(replacement, modified)
+      Files.move(replacement, properties, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+      val updated: WeatherCacheVersion? = WeatherCacheVersion.read(coverage.toFile(), properties.toFile())
+      assertNotNull(updated)
+      assertNotEquals(original, updated)
+
+      Files.delete(properties)
+      val coverageOnly: WeatherCacheVersion? = WeatherCacheVersion.read(coverage.toFile(), properties.toFile())
+      assertNotNull(coverageOnly)
+      assertNotEquals(updated, coverageOnly)
+      Files.delete(coverage)
+      assertNull(WeatherCacheVersion.read(coverage.toFile(), properties.toFile()))
+    } finally {
+      directory.toFile().deleteRecursively()
+    }
+  }
+
   @Test
   fun motionClockPreservesElapsedVisibleTimeAcrossPauseAndResume() {
     val clock: FilamentEarthMotionClock = FilamentEarthMotionClock()
