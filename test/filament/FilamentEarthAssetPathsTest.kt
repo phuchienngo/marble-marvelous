@@ -95,16 +95,21 @@ class FilamentEarthAssetPathsTest {
         val header: ByteBuffer = ByteBuffer.wrap(input.readNBytes(64)).order(ByteOrder.LITTLE_ENDIAN)
         val layout: FilamentKtxTiles.Layout = FilamentKtxTiles.readMetadata(input, header.getInt(60))
         val channel: ReadableByteChannel = Channels.newChannel(input)
+        val tile: ByteBuffer = FilamentKtxTiles.allocateTile()
         for (level: Int in 0 until header.getInt(56)) {
           val faceBlocks: Int = ((header.getInt(36) shr level) + 3) / 4
           val faceBytes: Int = Integer.reverseBytes(input.readInt())
-          val payload: ByteBuffer = ByteBuffer.allocate(faceBytes * 6)
-          if (layout != FilamentKtxTiles.Layout.LINEAR && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
-            FilamentKtxTiles.readLevel(input, payload, faceBlocks, layout)
-          } else {
-            FilamentDirectBuffers.readFully(channel, payload)
+          val payload: ByteBuffer = ByteBuffer.allocate(faceBytes)
+          repeat(6) face@{
+            payload.clear()
+            if (layout != FilamentKtxTiles.Layout.LINEAR && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
+              FilamentKtxTiles.readFace(input, payload, faceBlocks, layout, tile)
+            } else {
+              FilamentDirectBuffers.readFully(channel, payload)
+            }
+            digest.update(payload)
+            return@face
           }
-          digest.update(payload)
         }
         assertEquals(-1, input.read())
         return@texture
@@ -171,15 +176,6 @@ class FilamentEarthAssetPathsTest {
       Texture.Sampler.SAMPLER_CUBEMAP,
       FilamentEarthTextures.CLOUD_MASK_TEXTURE_TARGET
     )
-  }
-
-  @Test
-  fun compressedCubemapUploadSizesCoverOneFaceAndTheWholeLevel() {
-    val layout: FilamentKtxCubeTextureArrayLoader.CubemapUploadLayout =
-      FilamentKtxCubeTextureArrayLoader.cubemapUploadLayout(faceBytes = 16)
-
-    assertEquals(16, layout.faceBytes)
-    assertEquals(96, layout.levelBytes)
   }
 
   @Test(expected = IllegalArgumentException::class)

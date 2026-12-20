@@ -32,24 +32,17 @@ internal object FilamentKtxTiles {
     return layout
   }
 
-  // Reorder ETC2 blocks directly into the GPU upload buffer. The temporary
-  // buffer contains one tile even when the cubemap faces span several MiB.
-  fun readLevel(input: DataInputStream, target: ByteBuffer, faceBlocks: Int, layout: Layout) {
-    val faceBytes: Int = faceBlocks * faceBlocks * ETC_BLOCK_BYTES
-    val scratch: ByteBuffer = ByteBuffer.allocate(TILE_BLOCKS * TILE_BLOCKS * ETC_BLOCK_BYTES).order(target.order())
-    for (face: Int in 0 until CUBEMAP_FACES) {
-      readFace(input, target, face * faceBytes, faceBlocks, layout, scratch)
-    }
-  }
+  fun allocateTile(): ByteBuffer = ByteBuffer.allocate(TILE_BLOCKS * TILE_BLOCKS * ETC_BLOCK_BYTES)
 
-  private fun readFace(
+  // Reorder ETC2 blocks directly into the GPU upload buffer with one temporary tile.
+  fun readFace(
     input: DataInputStream,
     target: ByteBuffer,
-    faceOffset: Int,
     faceBlocks: Int,
     layout: Layout,
     scratch: ByteBuffer
   ) {
+    scratch.order(target.order())
     val rowBytes: Int = faceBlocks * ETC_BLOCK_BYTES
     for (tileY: Int in 0 until faceBlocks step TILE_BLOCKS) {
       val height: Int = minOf(TILE_BLOCKS, faceBlocks - tileY)
@@ -57,7 +50,7 @@ internal object FilamentKtxTiles {
         val width: Int = minOf(TILE_BLOCKS, faceBlocks - tileX)
         val tileRowBytes: Int = width * ETC_BLOCK_BYTES
         input.readFully(scratch.array(), 0, height * tileRowBytes)
-        val tileOffset: Int = faceOffset + tileY * rowBytes + tileX * ETC_BLOCK_BYTES
+        val tileOffset: Int = tileY * rowBytes + tileX * ETC_BLOCK_BYTES
         if (layout == Layout.COLUMNS) {
           copyColumns(scratch, target, tileOffset, rowBytes, width, height)
         } else {
@@ -103,6 +96,5 @@ internal object FilamentKtxTiles {
 
   private val ROW_TILES: ByteArray = "MarbleCubemapLayout\u0000tiles32\u0000".encodeToByteArray()
   private val COLUMN_TILES: ByteArray = "MarbleCubemapLayout\u0000tileColumns32\u0000".encodeToByteArray()
-  private const val CUBEMAP_FACES: Int = 6
   private const val ETC_BLOCK_BYTES: Int = 8
 }

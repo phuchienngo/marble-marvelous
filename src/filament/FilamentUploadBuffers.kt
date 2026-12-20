@@ -20,7 +20,7 @@ internal object FilamentUploadBuffers {
   ) {
     Upload(length).use staging@{ staging: Upload ->
       fill(staging.bytes)
-      staging.submit(upload)
+      staging.submit(onReleased = null, upload = upload)
       return@staging
     }
   }
@@ -52,14 +52,17 @@ internal object FilamentUploadBuffers {
 
     // The caller sets this release callback on Filament's upload descriptor.
     // Only uploads accepted by Filament transfer ownership of mapped pages.
-    fun submit(upload: (ByteBuffer, Runnable) -> Unit) {
+    fun submit(onReleased: (() -> Unit)?, upload: (ByteBuffer, Runnable) -> Unit) {
       val mapping: ByteBuffer? = ownedMapping
-      val release: Runnable = if (mapping == null) {
+      val release: Runnable = if (mapping == null && onReleased == null) {
         RELEASE_AFTER_UPLOAD
       } else {
-        Runnable unmap@{
-          SharedMemory.unmap(mapping)
-          return@unmap
+        Runnable releaseUpload@{
+          if (mapping != null) {
+            SharedMemory.unmap(mapping)
+          }
+          onReleased?.invoke()
+          return@releaseUpload
         }
       }
       upload(bytes, release)

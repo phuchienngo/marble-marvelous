@@ -10,12 +10,14 @@ import com.phuchienngo.marblemarvelous.filament.FilamentRuntime.TextureLease
 import com.phuchienngo.marblemarvelous.filament.FilamentUploadBuffers.Upload
 import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.time.LocalDate
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
 
 internal class FilamentEarthTextures private constructor(
@@ -58,6 +60,21 @@ internal class FilamentEarthTextures private constructor(
     if (usesAstronomyTextures) {
       return false
     }
+    // The renderer can be destroyed while the second weather layer is being read.
+    FilamentRuntime.retainEngine(engine)
+    try {
+      return replaceWeather(context, engine, surface, shell)
+    } finally {
+      FilamentRuntime.releaseEngine()
+    }
+  }
+
+  private suspend fun replaceWeather(
+    context: Context,
+    engine: Engine,
+    surface: MaterialInstance,
+    shell: MaterialInstance
+  ): Boolean {
     val previous: WeatherTextures? = weather
     val cleanup: FailureCleanupStack = FailureCleanupStack()
     val next: WeatherTextures
@@ -130,29 +147,38 @@ internal class FilamentEarthTextures private constructor(
         return retained
       }
     }
-    val uploads: FilamentUploadBuffers.Batch = FilamentUploadBuffers.Batch()
-    try {
-      val cached: CachedFaces = readCloudFacesBuffer(context, previous?.signature, version, uploads) ?: return null
-      val mask: TextureLease = if (cached.maskMipBuffers != null) {
-        acquireCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cached.signature.coverage, cleanup)
-      } else {
-        requireNotNull(previous).mask
-      }
-      val propertyChecksum: Long? = cached.signature.properties
-      val properties: TextureLease? = when {
-        propertyChecksum == null -> null
-        cached.propertyMipBuffers == null -> requireNotNull(previous).properties
-        else -> {
-          acquireCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, propertyChecksum, cleanup)
-        }
-      }
-      if (cached.version != null) {
-        residentWeather = ResidentWeather(cached.version, cached.signature)
-      }
-      return WeatherTextures(mask, properties, cached.signature)
-    } finally {
-      uploads.close()
+    val directory: File = context.cacheDir
+    val coverage: CloudLayer = loadCloudLayer(
+      engine = engine,
+      file = NasaClouds.cacheFile(directory),
+      expectedDate = null,
+      layout = CloudTextureLayout.COVERAGE,
+      previousTexture = previous?.mask,
+      previousChecksum = previous?.signature?.coverage,
+      cleanup = cleanup
+    ) ?: return null
+    val properties: CloudLayer? = loadCloudLayer(
+      engine = engine,
+      file = NasaCloudProperties.cacheFile(directory),
+      expectedDate = coverage.date,
+      layout = CloudTextureLayout.PROPERTIES,
+      previousTexture = previous?.properties,
+      previousChecksum = previous?.signature?.properties,
+      cleanup = cleanup
+    )
+    val signature: WeatherSignature = WeatherSignature(coverage.checksum, properties?.checksum)
+    if (signature == previous?.signature) {
+      return null
     }
+    if (version != null) {
+      val latestVersion: WeatherCacheVersion? = withContext(Dispatchers.IO) cacheVersion@{
+        return@cacheVersion readCacheVersion(directory)
+      }
+      if (version == latestVersion) {
+        residentWeather = ResidentWeather(version, signature)
+      }
+    }
+    return WeatherTextures(coverage.texture, properties?.texture, signature)
   }
 
   private fun retainWeather(signature: WeatherSignature, cleanup: FailureCleanupStack): WeatherTextures? {
@@ -262,92 +288,75 @@ internal class FilamentEarthTextures private constructor(
       }
     }
 
-    /**
-     * Reads the six cached faces, computes their content checksum, and builds
-     * the complete direct-buffer mip chain, or returns null if any face is
-     * missing. All CPU and file work runs in one IO context.
-     */
-    private suspend fun readCloudFacesBuffer(
-      context: Context,
-      previousSignature: WeatherSignature?,
-      version: WeatherCacheVersion?,
-      uploads: FilamentUploadBuffers.Batch
-    ): CachedFaces? {
-      return withContext(Dispatchers.IO) readWeather@{
-        val directory: File = context.cacheDir
-        val coverageFile: File = NasaClouds.cacheFile(directory)
-        if (!coverageFile.isFile) {
-          return@readWeather null
-        }
-        val coverage: Upload = uploads.allocate(NasaClouds.CACHE_FACE_BYTES)
-        val date: LocalDate = NasaClouds.readCache(coverageFile, coverage.bytes, expectedDate = null)
-          ?: return@readWeather null
-        coverage.bytes.flip()
-
-        val properties: Upload? = readProperties(directory, date, uploads)
-        val propertiesChecksum: Long? = if (properties == null) {
-          null
-        } else {
-          checksumOf(properties.bytes)
-        }
-        val signature: WeatherSignature = WeatherSignature(checksumOf(coverage.bytes), propertiesChecksum)
-        if (signature == previousSignature) {
-          return@readWeather null
-        }
-        return@readWeather CachedFaces(
-          maskMipBuffers = if (signature.coverage == previousSignature?.coverage) {
-            null
-          } else {
-            createCloudMipBuffers(coverage, CloudTextureLayout.COVERAGE, uploads)
-          },
-          propertyMipBuffers = if (properties == null || signature.properties == previousSignature?.properties) {
-            null
-          } else {
-            createCloudMipBuffers(properties, CloudTextureLayout.PROPERTIES, uploads)
-          },
-          signature = signature,
-          version = if (version != null && version == readCacheVersion(directory)) {
-            version
-          } else {
-            null
+    private suspend fun loadCloudLayer(
+      engine: Engine,
+      file: File,
+      expectedDate: LocalDate?,
+      layout: CloudTextureLayout,
+      previousTexture: TextureLease?,
+      previousChecksum: Long?,
+      cleanup: FailureCleanupStack
+    ): CloudLayer? {
+      return FilamentUploadBuffers.Batch().use layer@{ uploads: FilamentUploadBuffers.Batch ->
+        val decoded: DecodedCloudLayer = withContext(Dispatchers.IO) readLayer@{
+          if (!file.isFile) {
+            return@readLayer null
           }
-        )
+          val base: Upload = uploads.allocate(layout.levelBytes)
+          val date: LocalDate = NasaClouds.readCache(file, base.bytes, expectedDate) ?: return@readLayer null
+          base.bytes.flip()
+          val checksum: Long = checksumOf(base.bytes)
+          val mips: List<Upload>? = if (checksum == previousChecksum) {
+            null
+          } else {
+            createCloudMipBuffers(base, layout, uploads)
+          }
+          return@readLayer DecodedCloudLayer(date, checksum, mips)
+        } ?: return@layer null
+
+        val mips: List<Upload>? = decoded.mips
+        val texture: TextureLease = if (mips == null) {
+          requireNotNull(previousTexture)
+        } else {
+          acquireCloudTexture(engine, mips, layout, decoded.checksum, cleanup)
+        }
+        return@layer CloudLayer(decoded.date, decoded.checksum, texture)
       }
     }
 
     private fun readCacheVersion(directory: File): WeatherCacheVersion? =
       WeatherCacheVersion.read(NasaClouds.cacheFile(directory), NasaCloudProperties.cacheFile(directory))
 
-    private fun readProperties(directory: File, date: LocalDate, uploads: FilamentUploadBuffers.Batch): Upload? {
-      val file: File = NasaCloudProperties.cacheFile(directory)
-      if (!file.isFile) {
-        return null
-      }
-      val buffer: Upload = uploads.allocate(NasaCloudProperties.FACE_BYTES)
-      if (NasaClouds.readCache(file, buffer.bytes, expectedDate = date) == null) {
-        return null
-      }
-      buffer.bytes.flip()
-      return buffer
-    }
-
-    private fun acquireCloudTexture(
+    private suspend fun acquireCloudTexture(
       engine: Engine,
       mipBuffers: List<Upload>,
       layout: CloudTextureLayout,
       checksum: Long,
       cleanup: FailureCleanupStack
     ): TextureLease {
+      var coverageUpload: CloudUpload? = null
       val lease: TextureLease = FilamentRuntime.acquireTexture(layout.key(checksum)) uploadCloud@{
-        return@uploadCloud uploadCloudTexture(engine, mipBuffers, layout)
+        val onReleased: (() -> Unit)? = if (layout == CloudTextureLayout.COVERAGE) {
+          val pending: CloudUpload = CloudUpload(mipBuffers.size)
+          coverageUpload = pending
+          pending::releaseMip
+        } else {
+          null
+        }
+        return@uploadCloud uploadCloudTexture(engine, mipBuffers, layout, onReleased)
       }
-      return cleanup.own(lease, TextureLease::release)
+      cleanup.own(lease, TextureLease::release)
+      engine.flush()
+      // Prepare properties after the driver has consumed the coverage buffers.
+      coverageUpload?.await()
+      return lease
     }
 
     private fun uploadCloudTexture(
       engine: Engine,
       mipBuffers: List<Upload>,
-      layout: CloudTextureLayout
+      layout: CloudTextureLayout,
+      onReleased: (() -> Unit)?
     ): Texture {
       val texture: Texture = Texture
         .Builder()
@@ -362,7 +371,7 @@ internal class FilamentEarthTextures private constructor(
       cleanup.own(texture, engine::destroyTexture)
       try {
         for (level: Int in mipBuffers.indices) {
-          mipBuffers[level].submit setImage@{ buffer: ByteBuffer, release: Runnable ->
+          mipBuffers[level].submit(onReleased) setImage@{ buffer: ByteBuffer, release: Runnable ->
             setCubemapImage(texture, engine, level, layout, buffer, release)
             return@setImage
           }
@@ -464,25 +473,46 @@ internal class FilamentEarthTextures private constructor(
       texture.setImage(engine, level, descriptor, faceOffsets)
     }
 
-    private class CachedFaces(
-      val maskMipBuffers: List<Upload>?,
-      val propertyMipBuffers: List<Upload>?,
-      val signature: WeatherSignature,
-      val version: WeatherCacheVersion?
+    private class DecodedCloudLayer(
+      val date: LocalDate,
+      val checksum: Long,
+      val mips: List<Upload>?
     )
+
+    private class CloudLayer(val date: LocalDate, val checksum: Long, val texture: TextureLease)
+
+    private class CloudUpload(mipCount: Int) {
+      private val pending: AtomicInteger = AtomicInteger(mipCount)
+      private val completion: CompletableDeferred<Unit> = CompletableDeferred()
+
+      suspend fun await() = completion.await()
+
+      fun releaseMip() {
+        if (pending.decrementAndGet() == 0) {
+          FilamentRuntime.renderHandler.post notifyRender@{
+            completion.complete(Unit)
+            return@notifyRender
+          }
+        }
+      }
+    }
 
     private data class WeatherSignature(val coverage: Long, val properties: Long?)
 
     private data class ResidentWeather(val version: WeatherCacheVersion, val signature: WeatherSignature)
 
     private enum class CloudTextureLayout(
+      val levelBytes: Int,
       val faceSize: Int,
       val channels: Int,
       val internalFormat: Texture.InternalFormat,
       val format: Texture.Format
     ) {
-      COVERAGE(NasaClouds.FACE, 1, Texture.InternalFormat.R8, Texture.Format.R),
-      PROPERTIES(NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS, Texture.InternalFormat.RGBA8, Texture.Format.RGBA);
+      COVERAGE(NasaClouds.CACHE_FACE_BYTES, NasaClouds.FACE, 1, Texture.InternalFormat.R8, Texture.Format.R),
+      PROPERTIES(
+        NasaCloudProperties.FACE_BYTES, NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS,
+        Texture.InternalFormat.RGBA8, Texture.Format.RGBA
+      );
 
       fun key(checksum: Long): String = "nasa/$name/$checksum"
     }

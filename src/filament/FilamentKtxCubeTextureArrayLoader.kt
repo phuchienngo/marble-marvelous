@@ -77,39 +77,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
     val cleanup: FailureCleanupStack = FailureCleanupStack()
     cleanup.own(texture, engine::destroyTexture)
     try {
-      val channel: ReadableByteChannel = Channels.newChannel(stream)
-      for (level in 0 until mipLevelCount) {
-        val faceSize: Int = texture.getWidth(level)
-        val blocksPerSide: Long = (faceSize.toLong() + ETC_BLOCK_WIDTH - 1) / ETC_BLOCK_WIDTH
-        val faceBytes: Int = Integer.reverseBytes(stream.readInt())
-        require(faceBytes.toLong() == blocksPerSide * blocksPerSide * ETC_BLOCK_BYTES) ktxLevel@{
-          return@ktxLevel "Invalid KTX1 face size at mip $level"
-        }
-        val uploadLayout: CubemapUploadLayout = cubemapUploadLayout(faceBytes)
-        FilamentUploadBuffers.fillAndUpload(uploadLayout.levelBytes, fill = fillLevel@{ buffer: ByteBuffer ->
-          if (layout != FilamentKtxTiles.Layout.LINEAR && blocksPerSide > FilamentKtxTiles.TILE_BLOCKS) {
-            FilamentKtxTiles.readLevel(stream, buffer, blocksPerSide.toInt(), layout)
-          } else {
-            FilamentDirectBuffers.readFully(channel, buffer)
-          }
-          return@fillLevel
-        }) upload@{ buffer: ByteBuffer, release: Runnable ->
-          setCubemapLevel(
-            texture = texture,
-            engine = engine,
-            level = level,
-            buffer = buffer,
-            compressedFormat = compressedFormat,
-            uploadLayout = uploadLayout,
-            release = release
-          )
-          return@upload
-        }
-        if (uploadLayout.levelBytes >= EARLY_SUBMIT_BYTES) {
-          // Let the driver copy large mip levels while the stream decodes the next levels.
-          engine.flush()
-        }
-      }
+      uploadLevels(stream, texture, engine, mipLevelCount, compressedFormat, layout)
       require(stream.read() == -1) ktxData@{
         return@ktxData "Unexpected data after the last KTX1 mip"
       }
@@ -119,6 +87,46 @@ internal object FilamentKtxCubeTextureArrayLoader {
     } catch (failure: Throwable) {
       cleanup.cleanUpFailure(failure)
       throw failure
+    }
+  }
+
+  private fun uploadLevels(
+    stream: DataInputStream,
+    texture: Texture,
+    engine: Engine,
+    mipLevelCount: Int,
+    compressedFormat: Texture.CompressedFormat,
+    layout: FilamentKtxTiles.Layout
+  ) {
+    val channel: ReadableByteChannel = Channels.newChannel(stream)
+    val tile: ByteBuffer = FilamentKtxTiles.allocateTile()
+    for (level: Int in 0 until mipLevelCount) {
+      val faceSize: Int = texture.getWidth(level)
+      val blocksPerSide: Int = ((faceSize.toLong() + ETC_BLOCK_WIDTH - 1) / ETC_BLOCK_WIDTH).toInt()
+      val faceBytes: Int = Integer.reverseBytes(stream.readInt())
+      require(faceBytes.toLong() == blocksPerSide.toLong() * blocksPerSide * ETC_BLOCK_BYTES) ktxLevel@{
+        return@ktxLevel "Invalid KTX1 face size at mip $level"
+      }
+      for (face: Int in 0 until CUBEMAP_FACE_COUNT) {
+        FilamentUploadBuffers.fillAndUpload(faceBytes, fill = fillFace@{ buffer: ByteBuffer ->
+          if (layout != FilamentKtxTiles.Layout.LINEAR && blocksPerSide > FilamentKtxTiles.TILE_BLOCKS) {
+            FilamentKtxTiles.readFace(stream, buffer, blocksPerSide, layout, tile)
+          } else {
+            FilamentDirectBuffers.readFully(channel, buffer)
+          }
+          return@fillFace
+        }) upload@{ buffer: ByteBuffer, release: Runnable ->
+          val descriptor: Texture.PixelBufferDescriptor = Texture.PixelBufferDescriptor(buffer, compressedFormat, faceBytes)
+          descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
+          // A cubemap face is one layer for both Filament backends.
+          texture.setImage(engine, level, 0, 0, face, faceSize, faceSize, 1, descriptor)
+          return@upload
+        }
+        if (faceBytes >= EARLY_SUBMIT_BYTES) {
+          // Let the driver copy this face while the stream decodes the next one.
+          engine.flush()
+        }
+      }
     }
   }
 
@@ -146,62 +154,6 @@ internal object FilamentKtxCubeTextureArrayLoader {
     }
   }
 
-  internal fun cubemapUploadLayout(faceBytes: Int): CubemapUploadLayout {
-    require(faceBytes > 0)
-    val levelBytes: Int = Math.multiplyExact(faceBytes, CUBEMAP_FACE_COUNT)
-    return CubemapUploadLayout(
-      faceBytes = faceBytes,
-      levelBytes = levelBytes
-    )
-  }
-
-  @Suppress("DEPRECATION")
-  private fun setCubemapLevel(
-    texture: Texture,
-    engine: Engine,
-    level: Int,
-    buffer: ByteBuffer,
-    compressedFormat: Texture.CompressedFormat,
-    uploadLayout: CubemapUploadLayout,
-    release: Runnable
-  ) {
-    val openGl: Boolean = engine.backend == Engine.Backend.OPENGL
-    val compressedBytes: Int =
-      if (openGl) {
-        uploadLayout.faceBytes
-      } else {
-        uploadLayout.levelBytes
-      }
-    val descriptor: Texture.PixelBufferDescriptor =
-      Texture.PixelBufferDescriptor(buffer, compressedFormat, compressedBytes)
-    descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
-    if (openGl) {
-      // The OpenGL driver expects the compressed byte count and offset for each cube face.
-      val faceOffsets: IntArray =
-        IntArray(CUBEMAP_FACE_COUNT) { face: Int ->
-          return@IntArray face * uploadLayout.faceBytes
-        }
-      texture.setImage(engine, level, descriptor, faceOffsets)
-      return
-    }
-    texture.setImage(
-      engine,
-      level,
-      0,
-      0,
-      0,
-      texture.getWidth(level),
-      texture.getHeight(level),
-      CUBEMAP_FACE_COUNT,
-      descriptor
-    )
-  }
-
-  internal data class CubemapUploadLayout(
-    val faceBytes: Int,
-    val levelBytes: Int
-  )
-
   private val KTX_IDENTIFIER: ByteArray =
     byteArrayOf(
       0xAB.toByte(),
@@ -220,7 +172,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
   private const val COMPRESSED_GL_FORMAT: Int = 0
   private const val COMPRESSED_GL_TYPE: Int = 0
   private const val CUBEMAP_FACE_COUNT: Int = 6
-  private const val EARLY_SUBMIT_BYTES: Int = 1024 * 1024
+  private const val EARLY_SUBMIT_BYTES: Int = 256 * 1024
   private const val ETC_BLOCK_WIDTH: Int = 4
   private const val ETC_BLOCK_BYTES: Int = 8
   private const val GL_COMPRESSED_RGB8_ETC2: Int = 0x9274

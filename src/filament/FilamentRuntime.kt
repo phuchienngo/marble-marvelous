@@ -14,7 +14,7 @@ internal object FilamentRuntime {
   val renderHandler: Handler by lazy(::createRenderHandler)
   private var initialized: Boolean = false
   private var engine: Engine? = null
-  private var rendererCount: Int = 0
+  private var engineUsers: Int = 0
   private var sceneAssets: FilamentSceneAssets? = null
   private val sharedTextures: MutableMap<String, TextureEntry> = mutableMapOf()
 
@@ -22,7 +22,7 @@ internal object FilamentRuntime {
     check(Looper.myLooper() === renderHandler.looper)
     val existing: Engine? = engine
     if (existing != null) {
-      rendererCount++
+      engineUsers++
       return existing
     }
     if (!initialized) {
@@ -31,7 +31,7 @@ internal object FilamentRuntime {
     }
     val created: Engine = createEngine()
     engine = created
-    rendererCount = 1
+    engineUsers = 1
     return created
   }
 
@@ -47,11 +47,16 @@ internal object FilamentRuntime {
     return Engine.create(Engine.Backend.VULKAN)
   }
 
+  fun retainEngine(current: Engine) {
+    check(Looper.myLooper() === renderHandler.looper && engine === current && engineUsers > 0)
+    engineUsers++
+  }
+
   fun releaseEngine() {
-    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    check(Looper.myLooper() === renderHandler.looper && engineUsers > 0)
     val current: Engine = requireNotNull(engine)
-    rendererCount--
-    if (rendererCount == 0) {
+    engineUsers--
+    if (engineUsers == 0) {
       engine = null
       sharedTextures.clear()
       val assets: FilamentSceneAssets? = sceneAssets
@@ -67,7 +72,7 @@ internal object FilamentRuntime {
   }
 
   fun sceneAssets(context: Context): FilamentSceneAssets {
-    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    check(Looper.myLooper() === renderHandler.looper && engineUsers > 0)
     val existing: FilamentSceneAssets? = sceneAssets
     if (existing != null) {
       return existing
@@ -88,7 +93,7 @@ internal object FilamentRuntime {
   }
 
   fun retainTexture(key: String): TextureLease? {
-    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    check(Looper.myLooper() === renderHandler.looper && engineUsers > 0)
     val existing: TextureEntry = sharedTextures[key] ?: return null
     existing.references++
     return TextureLease(existing.texture, key)
