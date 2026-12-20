@@ -2,6 +2,7 @@ package com.phuchienngo.marblemarvelous.filament
 
 import java.io.DataInputStream
 import java.nio.ByteBuffer
+import java.nio.channels.ReadableByteChannel
 
 internal object FilamentKtxTiles {
   const val TILE_BLOCKS: Int = 32
@@ -32,11 +33,11 @@ internal object FilamentKtxTiles {
     return layout
   }
 
-  fun allocateTile(): ByteBuffer = ByteBuffer.allocate(TILE_BLOCKS * TILE_BLOCKS * ETC_BLOCK_BYTES)
+  fun allocateTile(): ByteBuffer = ByteBuffer.allocateDirect(TILE_BLOCKS * TILE_BLOCKS * ETC_BLOCK_BYTES)
 
   // Reorder ETC2 blocks directly into the GPU upload buffer with one temporary tile.
   fun readFace(
-    input: DataInputStream,
+    channel: ReadableByteChannel,
     target: ByteBuffer,
     faceBlocks: Int,
     layout: Layout,
@@ -49,12 +50,13 @@ internal object FilamentKtxTiles {
       for (tileX: Int in 0 until faceBlocks step TILE_BLOCKS) {
         val width: Int = minOf(TILE_BLOCKS, faceBlocks - tileX)
         val tileRowBytes: Int = width * ETC_BLOCK_BYTES
-        input.readFully(scratch.array(), 0, height * tileRowBytes)
+        scratch.clear().limit(height * tileRowBytes)
+        FilamentDirectBuffers.readFully(channel, scratch)
         val tileOffset: Int = tileY * rowBytes + tileX * ETC_BLOCK_BYTES
         if (layout == Layout.COLUMNS) {
           copyColumns(scratch, target, tileOffset, rowBytes, width, height)
         } else {
-          copyRows(scratch.array(), target, tileOffset, rowBytes, tileRowBytes, height)
+          copyRows(scratch, target, tileOffset, rowBytes, tileRowBytes, height)
         }
       }
     }
@@ -80,7 +82,7 @@ internal object FilamentKtxTiles {
   }
 
   private fun copyRows(
-    source: ByteArray,
+    source: ByteBuffer,
     target: ByteBuffer,
     tileOffset: Int,
     rowBytes: Int,

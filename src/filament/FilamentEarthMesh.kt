@@ -28,7 +28,7 @@ internal class FilamentEarthMesh private constructor(
       require(indexCount > 0 && indexCount % 3 == 0)
       require(radius > 0.0f && radius.isFinite())
 
-      val channel: ReadableByteChannel = Channels.newChannel(stream)
+      val channel: ReadableByteChannel = input as? ReadableByteChannel ?: Channels.newChannel(input)
       val vertices: ByteBuffer = FilamentDirectBuffers.readDirect(channel, vertexCount * VERTEX_STRIDE_BYTES)
         .order(ByteOrder.LITTLE_ENDIAN)
       val indices: ByteBuffer = FilamentDirectBuffers.readDirect(channel, Math.multiplyExact(indexCount, Short.SIZE_BYTES))

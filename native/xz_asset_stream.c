@@ -74,20 +74,15 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_openNative(
     return 0;
 }
 
-JNIEXPORT jint JNICALL
-Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_readNative(
-        JNIEnv *env, jobject self, jlong handle, jbyteArray bytes, jint offset, jint count) {
-    (void)self;
-    struct xz_asset_stream *stream = (struct xz_asset_stream *)(intptr_t)handle;
+static jint read_asset(JNIEnv *env, struct xz_asset_stream *stream, uint8_t *output, size_t count) {
     if (stream->finished) {
         return -1;
     }
 
-    uint8_t output[8192];
     struct xz_buf *buffers = &stream->buffers;
     buffers->out = output;
     buffers->out_pos = 0;
-    buffers->out_size = (size_t)count < sizeof(output) ? (size_t)count : sizeof(output);
+    buffers->out_size = count;
     while (buffers->out_pos < buffers->out_size && !stream->finished) {
         if (buffers->in_pos == buffers->in_size && !stream->input_finished) {
             int available = AAsset_read(stream->asset, stream->input, sizeof(stream->input));
@@ -107,12 +102,35 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_readNative(
             return -1;
         }
     }
-    if (buffers->out_pos == 0) {
+    return buffers->out_pos == 0 ? -1 : (jint)buffers->out_pos;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_readNative(
+        JNIEnv *env, jobject self, jlong handle, jbyteArray bytes, jint offset, jint count) {
+    (void)self;
+    struct xz_asset_stream *stream = (struct xz_asset_stream *)(intptr_t)handle;
+    uint8_t output[8192];
+    size_t limit = (size_t)count < sizeof(output) ? (size_t)count : sizeof(output);
+    jint size = read_asset(env, stream, output, limit);
+    if (size > 0) {
+        (*env)->SetByteArrayRegion(env, bytes, offset, size, (const jbyte *)output);
+    }
+    return size;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_readDirectNative(
+        JNIEnv *env, jobject self, jlong handle, jobject buffer, jint offset, jint count) {
+    (void)self;
+    struct xz_asset_stream *stream = (struct xz_asset_stream *)(intptr_t)handle;
+    uint8_t *output = (*env)->GetDirectBufferAddress(env, buffer);
+    jlong capacity = (*env)->GetDirectBufferCapacity(env, buffer);
+    if (output == NULL || offset < 0 || count < 0 || (jlong)offset + count > capacity) {
+        throw_io(env, "Invalid direct XZ output buffer");
         return -1;
     }
-    jint size = (jint)buffers->out_pos;
-    (*env)->SetByteArrayRegion(env, bytes, offset, size, (const jbyte *)output);
-    return size;
+    return read_asset(env, stream, output + offset, (size_t)count);
 }
 
 JNIEXPORT void JNICALL

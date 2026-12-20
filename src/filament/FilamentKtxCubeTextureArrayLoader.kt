@@ -3,16 +3,14 @@ package com.phuchienngo.marblemarvelous.filament
 import com.google.android.filament.Engine
 import com.google.android.filament.Texture
 import java.io.DataInputStream
-import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.nio.channels.Channels
 import java.nio.channels.ReadableByteChannel
 
 internal object FilamentKtxCubeTextureArrayLoader {
   fun createTexture(
     engine: Engine,
-    input: InputStream
+    input: FilamentXzAssetStream
   ): Texture {
     val stream: DataInputStream = DataInputStream(input)
     val header: ByteArray = ByteArray(HEADER_BYTES)
@@ -77,7 +75,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
     val cleanup: FailureCleanupStack = FailureCleanupStack()
     cleanup.own(texture, engine::destroyTexture)
     try {
-      uploadLevels(stream, texture, engine, mipLevelCount, compressedFormat, layout)
+      uploadLevels(stream, input, texture, engine, mipLevelCount, compressedFormat, layout)
       require(stream.read() == -1) ktxData@{
         return@ktxData "Unexpected data after the last KTX1 mip"
       }
@@ -92,13 +90,13 @@ internal object FilamentKtxCubeTextureArrayLoader {
 
   private fun uploadLevels(
     stream: DataInputStream,
+    channel: ReadableByteChannel,
     texture: Texture,
     engine: Engine,
     mipLevelCount: Int,
     compressedFormat: Texture.CompressedFormat,
     layout: FilamentKtxTiles.Layout
   ) {
-    val channel: ReadableByteChannel = Channels.newChannel(stream)
     val tile: ByteBuffer = FilamentKtxTiles.allocateTile()
     for (level: Int in 0 until mipLevelCount) {
       val faceSize: Int = texture.getWidth(level)
@@ -110,7 +108,7 @@ internal object FilamentKtxCubeTextureArrayLoader {
       for (face: Int in 0 until CUBEMAP_FACE_COUNT) {
         FilamentUploadBuffers.fillAndUpload(faceBytes, fill = fillFace@{ buffer: ByteBuffer ->
           if (layout != FilamentKtxTiles.Layout.LINEAR && blocksPerSide > FilamentKtxTiles.TILE_BLOCKS) {
-            FilamentKtxTiles.readFace(stream, buffer, blocksPerSide, layout, tile)
+            FilamentKtxTiles.readFace(channel, buffer, blocksPerSide, layout, tile)
           } else {
             FilamentDirectBuffers.readFully(channel, buffer)
           }

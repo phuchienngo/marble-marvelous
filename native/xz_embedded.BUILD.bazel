@@ -16,6 +16,7 @@ cc_library(
         "linux/lib/xz/xz_stream.h",
         "userspace/xz_config.h",
     ],
+    copts = ["-fvisibility=hidden"],
     defines = ["XZ_DEC_CONCATENATED", "XZ_DEC_DYNALLOC", "XZ_USE_CRC64", "XZ_USE_SHA256"],
     includes = ["linux/include/linux", "userspace"],
     visibility = ["//visibility:public"],

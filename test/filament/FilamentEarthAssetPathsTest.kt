@@ -103,7 +103,7 @@ class FilamentEarthAssetPathsTest {
           repeat(6) face@{
             payload.clear()
             if (layout != FilamentKtxTiles.Layout.LINEAR && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
-              FilamentKtxTiles.readFace(input, payload, faceBlocks, layout, tile)
+              FilamentKtxTiles.readFace(channel, payload, faceBlocks, layout, tile)
             } else {
               FilamentDirectBuffers.readFully(channel, payload)
             }
