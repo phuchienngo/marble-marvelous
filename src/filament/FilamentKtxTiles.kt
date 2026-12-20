@@ -16,12 +16,13 @@ internal object FilamentKtxTiles {
       require(size > 0 && padded <= remaining - Int.SIZE_BYTES) validMetadata@{
         return@validMetadata "Invalid KTX1 key/value entry size"
       }
-      if (size == ROW_TILES.size || size == COLUMN_TILES.size) {
+      if (size == ROW_TILES.size || size == COLUMN_TILES.size || size == ROWS_31_TILES.size) {
         val entry: ByteArray = ByteArray(size)
         input.readFully(entry)
         layout = when {
           entry.contentEquals(ROW_TILES) -> Layout.ROWS
           entry.contentEquals(COLUMN_TILES) -> Layout.COLUMNS
+          entry.contentEquals(ROWS_31_TILES) -> Layout.ROWS_31
           else -> layout
         }
         input.skipNBytes(padded - size)
@@ -35,28 +36,50 @@ internal object FilamentKtxTiles {
 
   fun allocateTile(): ByteBuffer = ByteBuffer.allocateDirect(TILE_BLOCKS * TILE_BLOCKS * ETC_BLOCK_BYTES)
 
-  // Reorder ETC2 blocks directly into the GPU upload buffer with one temporary tile.
-  fun readFace(
+  fun rowBytes(faceBlocks: Int): Int = faceBlocks * ETC_BLOCK_BYTES
+
+  fun rowsPerUpload(faceBlocks: Int, layout: Layout): Int =
+    maxOf(1, UPLOAD_BYTES / (rowBytes(faceBlocks) * layout.tileBlocks)) * layout.tileBlocks
+
+  fun squareRegionBlocks(faceBlocks: Int, layout: Layout): Int {
+    val regionBlocks: Int = 4 * layout.tileBlocks
+    return if (layout != Layout.LINEAR && faceBlocks % regionBlocks == 0) {
+      regionBlocks
+    } else {
+      faceBlocks
+    }
+  }
+
+  // The source visits tiles left to right, even when their destinations are separate upload regions.
+  fun readRegionRow(
     channel: ReadableByteChannel,
-    target: ByteBuffer,
     faceBlocks: Int,
+    regionBlocks: Int,
+    rows: Int,
     layout: Layout,
-    scratch: ByteBuffer
+    scratch: ByteBuffer,
+    targetAt: (Int) -> ByteBuffer
   ) {
-    scratch.order(target.order())
-    val rowBytes: Int = faceBlocks * ETC_BLOCK_BYTES
-    for (tileY: Int in 0 until faceBlocks step TILE_BLOCKS) {
-      val height: Int = minOf(TILE_BLOCKS, faceBlocks - tileY)
-      for (tileX: Int in 0 until faceBlocks step TILE_BLOCKS) {
-        val width: Int = minOf(TILE_BLOCKS, faceBlocks - tileX)
+    val tileBlocks: Int = layout.tileBlocks
+    if (layout == Layout.LINEAR || faceBlocks <= tileBlocks) {
+      FilamentDirectBuffers.readFully(channel, targetAt(0))
+      return
+    }
+    val regionRowBytes: Int = rowBytes(regionBlocks)
+    for (tileY: Int in 0 until rows step tileBlocks) {
+      val height: Int = minOf(tileBlocks, rows - tileY)
+      for (tileX: Int in 0 until faceBlocks step tileBlocks) {
+        val width: Int = minOf(tileBlocks, faceBlocks - tileX)
         val tileRowBytes: Int = width * ETC_BLOCK_BYTES
+        val target: ByteBuffer = targetAt(tileX / regionBlocks)
         scratch.clear().limit(height * tileRowBytes)
+        scratch.order(target.order())
         FilamentDirectBuffers.readFully(channel, scratch)
-        val tileOffset: Int = tileY * rowBytes + tileX * ETC_BLOCK_BYTES
+        val tileOffset: Int = tileY * regionRowBytes + rowBytes(tileX % regionBlocks)
         if (layout == Layout.COLUMNS) {
-          copyColumns(scratch, target, tileOffset, rowBytes, width, height)
+          copyColumns(scratch, target, tileOffset, regionRowBytes, width, height)
         } else {
-          copyRows(scratch, target, tileOffset, rowBytes, tileRowBytes, height)
+          copyRows(scratch, target, tileOffset, regionRowBytes, tileRowBytes, height)
         }
       }
     }
@@ -94,9 +117,16 @@ internal object FilamentKtxTiles {
     }
   }
 
-  enum class Layout { LINEAR, ROWS, COLUMNS }
+  enum class Layout(val tileBlocks: Int) {
+    LINEAR(TILE_BLOCKS),
+    ROWS(TILE_BLOCKS),
+    COLUMNS(TILE_BLOCKS),
+    ROWS_31(31)
+  }
 
   private val ROW_TILES: ByteArray = "MarbleCubemapLayout\u0000tiles32\u0000".encodeToByteArray()
   private val COLUMN_TILES: ByteArray = "MarbleCubemapLayout\u0000tileColumns32\u0000".encodeToByteArray()
+  private val ROWS_31_TILES: ByteArray = "MarbleCubemapLayout\u0000squareRows31\u0000".encodeToByteArray()
   private const val ETC_BLOCK_BYTES: Int = 8
+  private const val UPLOAD_BYTES: Int = 256 * 1024
 }

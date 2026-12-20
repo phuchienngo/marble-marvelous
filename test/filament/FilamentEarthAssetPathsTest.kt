@@ -111,15 +111,9 @@ class FilamentEarthAssetPathsTest {
         for (level: Int in 0 until header.getInt(56)) {
           val faceBlocks: Int = ((header.getInt(36) shr level) + 3) / 4
           val faceBytes: Int = Integer.reverseBytes(input.readInt())
-          val payload: ByteBuffer = ByteBuffer.allocate(faceBytes)
+          assertEquals(FilamentKtxTiles.rowBytes(faceBlocks) * faceBlocks, faceBytes)
           repeat(6) face@{
-            payload.clear()
-            if (layout != FilamentKtxTiles.Layout.LINEAR && faceBlocks > FilamentKtxTiles.TILE_BLOCKS) {
-              FilamentKtxTiles.readFace(channel, payload, faceBlocks, layout, tile)
-            } else {
-              FilamentDirectBuffers.readFully(channel, payload)
-            }
-            digest.update(payload)
+            digestFace(channel, faceBlocks, layout, tile, digest)
             return@face
           }
         }
@@ -127,6 +121,33 @@ class FilamentEarthAssetPathsTest {
         return@texture
       }
       assertEquals(asset, expected, HexFormat.of().formatHex(digest.digest()))
+    }
+  }
+
+  private fun digestFace(
+    channel: ReadableByteChannel,
+    faceBlocks: Int,
+    layout: FilamentKtxTiles.Layout,
+    tile: ByteBuffer,
+    digest: MessageDigest
+  ) {
+    val regionBlocks: Int = FilamentKtxTiles.squareRegionBlocks(faceBlocks, layout)
+    val regionRowBytes: Int = FilamentKtxTiles.rowBytes(regionBlocks)
+    val targets: List<ByteBuffer> = List(faceBlocks / regionBlocks) createTarget@{ _: Int ->
+      return@createTarget ByteBuffer.allocate(regionBlocks * regionRowBytes)
+    }
+    for (firstRow: Int in 0 until faceBlocks step regionBlocks) {
+      for (target: ByteBuffer in targets) {
+        target.clear()
+      }
+      FilamentKtxTiles.readRegionRow(channel, faceBlocks, regionBlocks, regionBlocks, layout, tile) target@{ index: Int ->
+        return@target targets[index]
+      }
+      for (row: Int in 0 until regionBlocks) {
+        for (target: ByteBuffer in targets) {
+          digest.update(target.slice(row * regionRowBytes, regionRowBytes))
+        }
+      }
     }
   }
 

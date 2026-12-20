@@ -13,18 +13,6 @@ internal object FilamentUploadBuffers {
     return@release
   }
 
-  fun fillAndUpload(
-    length: Int,
-    fill: (ByteBuffer) -> Unit,
-    upload: (ByteBuffer, Runnable) -> Unit
-  ) {
-    Upload(length).use staging@{ staging: Upload ->
-      fill(staging.bytes)
-      staging.submit(onReleased = null, upload = upload)
-      return@staging
-    }
-  }
-
   class Batch : AutoCloseable {
     private val uploads: MutableList<Upload> = mutableListOf()
 
@@ -76,6 +64,6 @@ internal object FilamentUploadBuffers {
     }
   }
 
-  // Cubemap faces are now uploaded separately. Map the medium mip faces as well.
+  // Map medium mip levels as well as the largest cubemap upload regions.
   private const val MAPPED_UPLOAD_MIN_BYTES: Int = 16 * 1024
 }

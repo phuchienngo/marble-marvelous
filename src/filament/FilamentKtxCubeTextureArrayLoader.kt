@@ -101,6 +101,8 @@ internal object FilamentKtxCubeTextureArrayLoader {
     layout: FilamentKtxTiles.Layout
   ) {
     val tile: ByteBuffer = FilamentKtxTiles.allocateTile()
+    // Filament's OpenGL backend requires square regions for compressed cubemap uploads.
+    val squareRegions: Boolean = engine.backend == Engine.Backend.OPENGL
     for (level: Int in 0 until mipLevelCount) {
       val faceSize: Int = texture.getWidth(level)
       val blocksPerSide: Int = ((faceSize.toLong() + ETC_BLOCK_WIDTH - 1) / ETC_BLOCK_WIDTH).toInt()
@@ -108,26 +110,66 @@ internal object FilamentKtxCubeTextureArrayLoader {
       require(faceBytes.toLong() == blocksPerSide.toLong() * blocksPerSide * ETC_BLOCK_BYTES) ktxLevel@{
         return@ktxLevel "Invalid KTX1 face size at mip $level"
       }
+      val regionBlocks: Int = if (squareRegions && faceSize % ETC_BLOCK_WIDTH == 0) {
+        FilamentKtxTiles.squareRegionBlocks(blocksPerSide, layout)
+      } else {
+        blocksPerSide
+      }
+      val rowsPerUpload: Int = if (squareRegions) {
+        regionBlocks
+      } else {
+        FilamentKtxTiles.rowsPerUpload(blocksPerSide, layout)
+      }
+      val width: Int = minOf(regionBlocks * ETC_BLOCK_WIDTH, faceSize)
+      val engineToFlush: Engine? = if (faceBytes >= EARLY_SUBMIT_BYTES) {
+        engine
+      } else {
+        null
+      }
       for (face: Int in 0 until CUBEMAP_FACE_COUNT) {
-        FilamentUploadBuffers.fillAndUpload(faceBytes, fill = fillFace@{ buffer: ByteBuffer ->
-          if (layout != FilamentKtxTiles.Layout.LINEAR && blocksPerSide > FilamentKtxTiles.TILE_BLOCKS) {
-            FilamentKtxTiles.readFace(channel, buffer, blocksPerSide, layout, tile)
-          } else {
-            FilamentDirectBuffers.readFully(channel, buffer)
+        for (firstRow: Int in 0 until blocksPerSide step rowsPerUpload) {
+          val rows: Int = minOf(rowsPerUpload, blocksPerSide - firstRow)
+          val y: Int = firstRow * ETC_BLOCK_WIDTH
+          val height: Int = minOf(rows * ETC_BLOCK_WIDTH, faceSize - y)
+          uploadRegionRow(channel, blocksPerSide, regionBlocks, rows, layout, tile) uploadRow@{
+              index: Int, buffer: ByteBuffer, release: Runnable ->
+            val descriptor: Texture.PixelBufferDescriptor = Texture.PixelBufferDescriptor(buffer, compressedFormat, buffer.remaining())
+            descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
+            // A cubemap face is one layer for both Filament backends.
+            texture.setImage(engine, level, index * width, y, face, width, height, 1, descriptor)
+            return@uploadRow
           }
-          return@fillFace
-        }) upload@{ buffer: ByteBuffer, release: Runnable ->
-          val descriptor: Texture.PixelBufferDescriptor = Texture.PixelBufferDescriptor(buffer, compressedFormat, faceBytes)
-          descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
-          // A cubemap face is one layer for both Filament backends.
-          texture.setImage(engine, level, 0, 0, face, faceSize, faceSize, 1, descriptor)
-          return@upload
-        }
-        if (faceBytes >= EARLY_SUBMIT_BYTES) {
-          // Let the driver copy this face while the stream decodes the next one.
-          engine.flush()
+          // Let the driver copy this region while the stream decodes the next one.
+          engineToFlush?.flush()
         }
       }
+    }
+  }
+
+  private fun uploadRegionRow(
+    channel: ReadableByteChannel,
+    faceBlocks: Int,
+    regionBlocks: Int,
+    rows: Int,
+    layout: FilamentKtxTiles.Layout,
+    tile: ByteBuffer,
+    upload: (Int, ByteBuffer, Runnable) -> Unit
+  ) {
+    val uploadBytes: Int = rows * FilamentKtxTiles.rowBytes(regionBlocks)
+    FilamentUploadBuffers.Batch().use uploadRow@{ batch: FilamentUploadBuffers.Batch ->
+      val uploads: List<FilamentUploadBuffers.Upload> = List(faceBlocks / regionBlocks) allocateRegion@{ _: Int ->
+        return@allocateRegion batch.allocate(uploadBytes)
+      }
+      FilamentKtxTiles.readRegionRow(channel, faceBlocks, regionBlocks, rows, layout, tile) target@{ index: Int ->
+        return@target uploads[index].bytes
+      }
+      for ((index, region) in uploads.withIndex()) {
+        region.submit(onReleased = null) uploadRegion@{ buffer: ByteBuffer, release: Runnable ->
+          upload(index, buffer, release)
+          return@uploadRegion
+        }
+      }
+      return@uploadRow
     }
   }
 

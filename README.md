@@ -240,9 +240,8 @@ renderer keeps the last valid cache.
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an
   ANR during Surface teardown.
 - Bundled cubemaps are stored as XZ-compressed KTX files. The `MarbleCubemapLayout`
-  metadata entry describes the order of the ETC2 blocks within each 32×32 tile.
-  The loader restores the original block order directly into each mip's GPU
-  upload buffer.
+  metadata describes the ETC2 tile dimensions and block order. The loader
+  rebuilds the original block rows directly in each GPU upload region.
 - Seasonal day maps share identical chunks in the bundled texture pack. The
   loader reconstructs the selected season's KTX stream as the cubemap uploads.
 
