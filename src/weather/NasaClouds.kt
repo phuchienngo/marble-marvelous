@@ -137,7 +137,7 @@ constructor() {
       Log.i(TAG, "Reusing complete NASA cloud cache for $observationDate")
       return false
     }
-    val encodedClouds: ShortArray = ShortArray(SOURCE_PIXEL_COUNT)
+    val encodedClouds: ByteArray = ByteArray(SOURCE_PIXEL_COUNT)
     var coveredPixels = 0
 
     dates@ for (daysAgo: Long in 0L..MAX_LOOKBACK_DAYS) {
@@ -245,7 +245,7 @@ constructor() {
   }
 
   private fun mergeCloudBitmap(
-    encodedClouds: ShortArray,
+    encodedClouds: ByteArray,
     bitmap: Bitmap
   ): Int {
     val rowPixels: IntArray = IntArray(SOURCE_WIDTH)
@@ -347,7 +347,7 @@ constructor() {
   internal class EquirectangularCloudSource(
     private val width: Int,
     private val height: Int,
-    private val encodedClouds: ShortArray
+    private val encodedClouds: ByteArray
   ) {
     init {
       require(width > 0)
@@ -380,7 +380,7 @@ constructor() {
     private fun valueAt(
       x: Int,
       y: Int
-    ): Double = (encodedClouds[y * width + x].toInt() - ENCODED_OFFSET).toDouble()
+    ): Double = COVERAGE_BY_OBSERVATION[encodedClouds[y * width + x].toInt()].toDouble()
   }
 
   private class CloudImageAttempt(
@@ -478,6 +478,16 @@ constructor() {
     private const val MAX_CLOUD_BYTE: Int = 255
     private const val PERCENT_ROUNDING: Int = MAX_CLOUD_PERCENT / 2
     private const val ENCODED_OFFSET: Int = 1
+    // Store NASA's 101 coverage values in one byte and restore the same
+    // 8-bit coverage before interpolating. Observation zero marks missing data.
+    private val COVERAGE_BY_OBSERVATION: IntArray =
+      IntArray(MAX_CLOUD_PERCENT + ENCODED_OFFSET + 1) coverageValue@{ encoded: Int ->
+        if (encoded == 0) {
+          return@coverageValue -1
+        }
+        val percentage: Int = encoded - ENCODED_OFFSET
+        return@coverageValue (percentage * MAX_CLOUD_BYTE + PERCENT_ROUNDING) / MAX_CLOUD_PERCENT
+      }
     private const val ALPHA_MASK: Int = 0xFF
     private const val RED_MASK: Int = 0xFF
     private const val GREEN_MASK: Int = 0xFF
@@ -610,7 +620,7 @@ constructor() {
     }
 
     internal fun mergeCloudRow(
-      encodedClouds: ShortArray,
+      encodedClouds: ByteArray,
       nasaPixels: IntArray,
       rowOffset: Int
     ): Int {
@@ -623,14 +633,14 @@ constructor() {
           continue
         }
         val percentage: Int = decodeCloudPercentage(nasaPixels[column]) ?: continue
-        encodedClouds[destination] = encodeCloudPercentage(percentage)
+        encodedClouds[destination] = (percentage + ENCODED_OFFSET).toByte()
         newlyCovered++
       }
       return newlyCovered
     }
 
     internal fun fillMissingPixels(
-      encodedClouds: ShortArray,
+      encodedClouds: ByteArray,
       width: Int,
       height: Int
     ): Boolean {
@@ -652,7 +662,7 @@ constructor() {
           step = -width
         )
       }
-      for (encodedCloud: Short in encodedClouds) {
+      for (encodedCloud: Byte in encodedClouds) {
         if (encodedCloud.toInt() == 0) {
           return false
         }
@@ -661,18 +671,18 @@ constructor() {
     }
 
     private fun fillRangeForward(
-      values: ShortArray,
+      values: ByteArray,
       start: Int,
       endExclusive: Int,
       step: Int
     ) {
-      var lastObserved: Short = 0
+      var lastObserved: Byte = 0
       var index: Int = start
       while (
         (step > 0 && index < endExclusive) ||
           (step < 0 && index > endExclusive)
       ) {
-        val value: Short = values[index]
+        val value: Byte = values[index]
         if (value.toInt() == 0) {
           if (lastObserved.toInt() != 0) {
             values[index] = lastObserved
@@ -716,12 +726,6 @@ constructor() {
         outputRow[x] = shapeCloudValue(center, maximum, minimum).toByte()
       }
     }
-
-    private fun encodeCloudPercentage(percentage: Int): Short =
-      (
-          (percentage * MAX_CLOUD_BYTE + PERCENT_ROUNDING) / MAX_CLOUD_PERCENT +
-            ENCODED_OFFSET
-        ).toShort()
 
     private fun hasCoverage(
       coveredPixels: Int,

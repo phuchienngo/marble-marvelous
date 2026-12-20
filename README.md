@@ -127,10 +127,9 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
 - `filament/FilamentWallpaperService.kt` is an `@AndroidEntryPoint` and hosts the
   live wallpaper service; it drives the Choreographer frame loop and gates
   the aurora/cloud refresh coroutines on wallpaper visibility.
-- `filament/FilamentEarthRenderer.kt` owns the Filament engine, Vulkan
-  backend, swapchain, camera, scene, and frame rendering. Multiple engines
-  (home, lock screen, preview) can exist in the same process, retaining the
-  renderer across surface loss.
+- `filament/FilamentEarthRenderer.kt` owns each wallpaper's swap chain, camera,
+  scene, and frame rendering. Home, lock screen, and preview renderers share
+  the Vulkan engine and matching texture data managed by `FilamentRuntime`.
 - `location/UserLocationEarth.kt` is an app-scoped wrapper around
   `LocationManager`, permission state, and the bundled country-fallback
   table; injected once and shared by every renderer instance.
@@ -225,7 +224,7 @@ renderer keeps the last valid cache.
   the next frame `postFrameCallbackDelayed` to keep the ~18 FPS idle target
   without extra vsync wake-ups.
 - Rendering and cloud/aurora refresh coroutines stop when the wallpaper is hidden.
-  Each renderer is created, used, and destroyed on its own thread.
+  A single thread owns the Vulkan engine and its renderers.
 - The engine and its GPU resources are retained across surface loss
   (lock/unlock, app switches) — only the swap chain is recreated — and the
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an

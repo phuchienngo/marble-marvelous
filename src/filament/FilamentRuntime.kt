@@ -1,16 +1,84 @@
 package com.phuchienngo.marblemarvelous.filament
 
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import com.google.android.filament.Engine
 import com.google.android.filament.Filament
+import com.google.android.filament.Texture
 
 internal object FilamentRuntime {
+  val renderHandler: Handler by lazy(::createRenderHandler)
   private var initialized: Boolean = false
+  private var engine: Engine? = null
+  private var rendererCount: Int = 0
+  private val sharedTextures: MutableMap<String, TextureEntry> = mutableMapOf()
 
-  @Synchronized
-  fun initialize() {
-    if (initialized) {
+  fun acquireEngine(): Engine {
+    check(Looper.myLooper() === renderHandler.looper)
+    val existing: Engine? = engine
+    if (existing != null) {
+      rendererCount++
+      return existing
+    }
+    if (!initialized) {
+      Filament.init()
+      initialized = true
+    }
+    val created: Engine = Engine.create(Engine.Backend.VULKAN)
+    engine = created
+    rendererCount = 1
+    return created
+  }
+
+  fun releaseEngine() {
+    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    val current: Engine = requireNotNull(engine)
+    rendererCount--
+    if (rendererCount == 0) {
+      engine = null
+      sharedTextures.clear()
+      current.destroy()
       return
     }
-    Filament.init()
-    initialized = true
+    current.flush()
+  }
+
+  fun acquireTexture(key: String, load: () -> Texture): TextureLease {
+    check(Looper.myLooper() === renderHandler.looper && rendererCount > 0)
+    val existing: TextureEntry? = sharedTextures[key]
+    if (existing != null) {
+      existing.references++
+      return TextureLease(existing.texture, key)
+    }
+    val texture: Texture = load()
+    sharedTextures[key] = TextureEntry(texture)
+    return TextureLease(texture, key)
+  }
+
+  private fun releaseTexture(key: String) {
+    check(Looper.myLooper() === renderHandler.looper)
+    val entry: TextureEntry = requireNotNull(sharedTextures[key])
+    entry.references--
+    if (entry.references == 0) {
+      sharedTextures.remove(key)
+      requireNotNull(engine).destroyTexture(entry.texture)
+    }
+  }
+
+  private fun createRenderHandler(): Handler {
+    val thread: HandlerThread = HandlerThread(RENDER_THREAD_NAME)
+    thread.start()
+    return Handler(thread.looper)
+  }
+
+  private const val RENDER_THREAD_NAME: String = "MarbleRenderer"
+
+  class TextureLease internal constructor(val texture: Texture, private val key: String) {
+    fun release() = releaseTexture(key)
+  }
+
+  private class TextureEntry(val texture: Texture) {
+    var references: Int = 1
   }
 }

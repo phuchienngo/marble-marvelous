@@ -86,10 +86,9 @@ internal class FilamentEarthRenderer(
   init {
     val cleanupStack: FailureCleanupStack = FailureCleanupStack()
     try {
-      FilamentRuntime.initialize()
+      engine = FilamentRuntime.acquireEngine()
+      cleanupStack.register(FilamentRuntime::releaseEngine)
       entityManager = EntityManager.get()
-      engine = Engine.create(Engine.Backend.VULKAN)
-      cleanupStack.register(engine::destroy)
       Log.i(TAG, "Filament backend: ${engine.backend}")
 
       renderer = cleanupStack.own(engine.createRenderer(), engine::destroyRenderer)
@@ -134,10 +133,7 @@ internal class FilamentEarthRenderer(
       cloudMaterial = cleanupStack.own(FilamentEarthMaterial.createCloudShell(context, engine), engine::destroyMaterial)
       cloudMaterialInstance = cleanupStack.own(cloudMaterial.createInstance(), engine::destroyMaterialInstance)
       earthTextures = FilamentEarthTextures.create(context, engine, style)
-      cleanupStack.register releaseEarthTextures@{
-        earthTextures.destroy(engine)
-        return@releaseEarthTextures
-      }
+      cleanupStack.register(earthTextures::destroy)
       earthTextures.bind(materialInstance)
       earthTextures.bindCloudShell(cloudMaterialInstance)
       materialInstance.setParameter(FilamentEarthMaterial.AURORA_ACTIVITY, DEFAULT_AURORA_ACTIVITY)
@@ -271,14 +267,14 @@ internal class FilamentEarthRenderer(
     engine.destroyMaterial(cloudMaterial)
     engine.destroyMaterialInstance(materialInstance)
     engine.destroyMaterial(material)
-    earthTextures.destroy(engine)
+    earthTextures.destroy()
     engine.destroySkybox(skybox)
     engine.destroyCameraComponent(cameraEntity)
     entityManager.destroy(cameraEntity)
     engine.destroyView(view)
     engine.destroyScene(scene)
     engine.destroyRenderer(renderer)
-    engine.destroy()
+    FilamentRuntime.releaseEngine()
   }
 
   // The Filament builder is Java and cannot accept named arguments.

@@ -1,7 +1,6 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import android.os.Handler
-import android.os.HandlerThread
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.Choreographer
@@ -33,9 +32,10 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
   private inner class FilamentWallpaperEngine :
     Engine(),
     Choreographer.FrameCallback {
-    private val renderThread: HandlerThread = HandlerThread(RENDER_THREAD_NAME)
-    private val renderHandler: Handler
-    private val refreshScope: CoroutineScope
+    private val renderHandler: Handler = FilamentRuntime.renderHandler
+    private val refreshScope: CoroutineScope = CoroutineScope(
+      SupervisorJob() + renderHandler.asCoroutineDispatcher().immediate
+    )
     // Android invalidates the surface on its callback thread before the render thread detaches it.
     @Volatile
     private var surfaceGeneration: Int = 0
@@ -52,14 +52,6 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
         stop = ::stopRefresh
       )
     private var refreshJob: Job? = null
-
-    init {
-      renderThread.start()
-      renderHandler = Handler(renderThread.looper)
-      refreshScope = CoroutineScope(
-        SupervisorJob() + renderHandler.asCoroutineDispatcher(RENDER_THREAD_NAME).immediate
-      )
-    }
 
     @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
     override fun onCreate(surfaceHolder: SurfaceHolder) {
@@ -125,7 +117,6 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
           Log.e(TAG, "Failed to destroy Filament renderer", throwable)
         } finally {
           renderer = null
-          renderThread.quitSafely()
         }
         return@destroyEngine
       }
@@ -316,7 +307,6 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
   companion object {
     private const val CLEAR_SURFACE_FRAME_RATE: Float = 0.0f
     private const val MILLIS_PER_SECOND: Long = 1000L
-    private const val RENDER_THREAD_NAME: String = "MarbleRenderer"
     private const val TAG: String = "FilamentWallpaper"
     private const val TARGET_FPS: Int = 18
     private const val FRAME_INTERVAL_MILLIS: Long = MILLIS_PER_SECOND / TARGET_FPS

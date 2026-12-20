@@ -107,7 +107,7 @@ class NasaCloudsTest {
 
   @Test
   fun mergeKeepsFirstObservationAndOnlyFillsMissingPixels() {
-    val encodedClouds: ShortArray = shortArrayOf(0, EXISTING_CLOUD_ENCODED, 0)
+    val encodedClouds: ByteArray = byteArrayOf(0, EXISTING_CLOUD_ENCODED, 0)
     val nasaPixels: IntArray =
       intArrayOf(FULL_CLOUD_COLOR, MEDIUM_CLOUD_COLOR, TRANSPARENT_NO_DATA)
 
@@ -121,8 +121,8 @@ class NasaCloudsTest {
 
   @Test
   fun fillsRemainingSwathGapsFromNearestObservedPixels() {
-    val encodedClouds: ShortArray =
-      shortArrayOf(
+    val encodedClouds: ByteArray =
+      byteArrayOf(
         0,
         LOW_CLOUD_ENCODED,
         0,
@@ -152,20 +152,25 @@ class NasaCloudsTest {
         width = 4,
         height = 2,
         encodedClouds =
-          shortArrayOf(
-            encodeCloudByte(10),
-            encodeCloudByte(20),
-            encodeCloudByte(30),
-            encodeCloudByte(40),
-            encodeCloudByte(50),
-            encodeCloudByte(60),
-            encodeCloudByte(70),
-            encodeCloudByte(80)
-          )
+          byteArrayOf(11, 21, 31, 41, 51, 61, 71, 81)
       )
 
-    assertEquals(10, source.sample(latDeg = 45.0, lonDeg = -135.0))
-    assertEquals(80, source.sample(latDeg = -45.0, lonDeg = 135.0))
+    assertEquals(26, source.sample(latDeg = 45.0, lonDeg = -135.0))
+    assertEquals(204, source.sample(latDeg = -45.0, lonDeg = 135.0))
+  }
+
+  @Test
+  fun compactObservationsPreserveEveryCoverageByte() {
+    val observations: ByteArray = ByteArray(101) encodeObservation@{ percentage: Int ->
+      return@encodeObservation (percentage + 1).toByte()
+    }
+    val source: NasaClouds.EquirectangularCloudSource =
+      NasaClouds.EquirectangularCloudSource(width = observations.size, height = 1, encodedClouds = observations)
+
+    for (percentage: Int in observations.indices) {
+      val longitude: Double = -180.0 + (percentage + 0.5) * 360.0 / observations.size
+      assertEquals((percentage * 255 + 50) / 100, source.sample(latDeg = 0.0, lonDeg = longitude))
+    }
   }
 
   @Test
@@ -216,8 +221,6 @@ class NasaCloudsTest {
     assertEquals(1.0f, requireNotNull(AuroraActivityProvider.parseActivity(json)), 0.0001f)
   }
 
-  private fun encodeCloudByte(cloud: Int): Short = (cloud + ENCODED_OFFSET).toShort()
-
   private fun createCacheDirectory(): File {
     val directory: File =
       File(
@@ -235,11 +238,10 @@ class NasaCloudsTest {
     private const val TRANSPARENT_NO_DATA: Int = 0x00C0C0C0
     private const val UNKNOWN_OPAQUE_COLOR: Int = 0xFF123456.toInt()
 
-    private const val NO_DATA_ENCODED: Short = 0
-    private const val LOW_CLOUD_ENCODED: Short = 1
-    private const val EXISTING_CLOUD_ENCODED: Short = 65
-    private const val FULL_CLOUD_ENCODED: Short = 256
-    private const val ENCODED_OFFSET: Int = 1
+    private const val NO_DATA_ENCODED: Byte = 0
+    private const val LOW_CLOUD_ENCODED: Byte = 1
+    private const val EXISTING_CLOUD_ENCODED: Byte = 26
+    private const val FULL_CLOUD_ENCODED: Byte = 101
 
     private const val NO_CLOUD: Int = 0
     private const val STRONG_CLOUD: Int = 180

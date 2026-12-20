@@ -11,7 +11,6 @@ internal object FilamentMaterialLoader {
     engine: Engine,
     assetPath: String
   ): Material {
-    FilamentRuntime.initialize()
     val payload: ByteBuffer = FilamentDirectBuffers.fromAsset(context, assetPath)
     return Material
       .Builder()

@@ -6,6 +6,7 @@ import com.google.android.filament.Engine
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
+import com.phuchienngo.marblemarvelous.filament.FilamentRuntime.TextureLease
 import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.Dispatchers
@@ -21,34 +22,31 @@ import java.util.zip.CRC32
 
 internal class FilamentEarthTextures private constructor(
   private val usesAstronomyTextures: Boolean,
-  private val dayMap: Texture,
-  private val nightMap: Texture,
-  private val cloudDetailMap: Texture
+  private val dayMap: TextureLease,
+  private val nightMap: TextureLease,
+  private val cloudDetailMap: TextureLease
 ) {
   private val sampler: TextureSampler = createSampler()
   private var weather: WeatherTextures? = null
 
   fun bind(materialInstance: MaterialInstance) {
     materialInstance.setParameter(FilamentEarthMaterial.ASTRONOMY, usesAstronomyTextures)
-    materialInstance.setParameter(FilamentEarthMaterial.DAY_MAP, dayMap, sampler)
-    materialInstance.setParameter(FilamentEarthMaterial.NIGHT_MAP, nightMap, sampler)
+    materialInstance.setParameter(FilamentEarthMaterial.DAY_MAP, dayMap.texture, sampler)
+    materialInstance.setParameter(FilamentEarthMaterial.NIGHT_MAP, nightMap.texture, sampler)
     bindWeather(materialInstance, weather)
   }
 
   fun bindCloudShell(materialInstance: MaterialInstance) {
-    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_DETAIL_MAP, cloudDetailMap, sampler)
+    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_DETAIL_MAP, cloudDetailMap.texture, sampler)
     bindWeather(materialInstance, weather)
   }
 
-  fun destroy(engine: Engine) {
-    val current: WeatherTextures? = weather
-    if (current != null) {
-      engine.destroyTexture(current.mask)
-      destroyProperties(engine, current.properties)
-    }
-    engine.destroyTexture(dayMap)
-    engine.destroyTexture(nightMap)
-    engine.destroyTexture(cloudDetailMap)
+  fun destroy() {
+    weather?.mask?.release()
+    weather?.properties?.release()
+    dayMap.release()
+    nightMap.release()
+    cloudDetailMap.release()
   }
 
   suspend fun reloadCloudMask(
@@ -65,15 +63,18 @@ internal class FilamentEarthTextures private constructor(
     val cleanup: FailureCleanupStack = FailureCleanupStack()
     val next: WeatherTextures
     try {
-      val mask: Texture = if (cached.maskMipBuffers != null) {
-        uploadCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cleanup)
+      val mask: TextureLease = if (cached.maskMipBuffers != null) {
+        acquireCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cached.signature.coverage, cleanup)
       } else {
         requireNotNull(previous).mask
       }
-      val properties: Texture? = if (cached.propertyMipBuffers != null) {
-        uploadCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, cleanup)
-      } else {
-        null
+      val propertyChecksum: Long? = cached.signature.properties
+      val properties: TextureLease? = when {
+        propertyChecksum == null -> null
+        cached.propertyMipBuffers == null -> requireNotNull(previous).properties
+        else -> {
+          acquireCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, propertyChecksum, cleanup)
+        }
       }
       next = WeatherTextures(mask, properties, cached.signature)
       cleanup.register restoreSurface@{
@@ -94,32 +95,32 @@ internal class FilamentEarthTextures private constructor(
 
     weather = next
     if (previous != null && previous.mask !== next.mask) {
-      engine.destroyTexture(previous.mask)
+      previous.mask.release()
     }
-    destroyProperties(engine, previous?.properties)
+    if (previous?.properties !== next.properties) {
+      previous?.properties?.release()
+    }
     if (next.properties != null) {
       Log.i(TAG, "Bound satellite cloud height and optical thickness texture")
     }
     return true
   }
 
-  private fun destroyProperties(engine: Engine, properties: Texture?) {
-    if (properties != null) {
-      engine.destroyTexture(properties)
-    }
-  }
-
   private fun bindWeather(materialInstance: MaterialInstance, textures: WeatherTextures?) {
-    val properties: Texture? = textures?.properties
+    val properties: Texture? = textures?.properties?.texture
     materialInstance.setParameter(FilamentEarthMaterial.HAS_WEATHER, textures != null)
-    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_MASK_MAP, textures?.mask ?: cloudDetailMap, sampler)
+    materialInstance.setParameter(
+      FilamentEarthMaterial.CLOUD_MASK_MAP,
+      textures?.mask?.texture ?: cloudDetailMap.texture,
+      sampler
+    )
     materialInstance.setParameter(FilamentEarthMaterial.HAS_CLOUD_PROPERTIES, properties != null)
-    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_PROPERTIES_MAP, properties ?: cloudDetailMap, sampler)
+    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_PROPERTIES_MAP, properties ?: cloudDetailMap.texture, sampler)
   }
 
   private class WeatherTextures(
-    val mask: Texture,
-    val properties: Texture?,
+    val mask: TextureLease,
+    val properties: TextureLease?,
     val signature: WeatherSignature
   )
 
@@ -131,7 +132,6 @@ internal class FilamentEarthTextures private constructor(
 
     // Only Seasonal replaces its initial cloud texture with the NASA cache.
     fun create(context: Context, engine: Engine, style: EarthStyle): FilamentEarthTextures {
-      FilamentRuntime.initialize()
       val calendar: Calendar = Calendar.getInstance()
       val month: Int = calendar.get(Calendar.MONTH) + 1
       val cleanup: FailureCleanupStack = FailureCleanupStack()
@@ -140,23 +140,21 @@ internal class FilamentEarthTextures private constructor(
         .orEmpty()
         .toSet()
       val usesAstronomyTextures: Boolean = style.usesAstronomyTextures && hasAstronomySet(astronomyFiles)
-      fun load(path: String): Texture {
-        val texture: Texture = loadKtxTexture(context, engine, path)
-        cleanup.register release@{
-          engine.destroyTexture(texture)
-          return@release
+      fun load(path: String): TextureLease {
+        val lease: TextureLease = FilamentRuntime.acquireTexture(path) loadAsset@{
+          return@loadAsset loadKtxTexture(context, engine, path)
         }
-        return texture
+        return cleanup.own(lease, TextureLease::release)
       }
       try {
-        val dayMap: Texture = load(
+        val dayMap: TextureLease = load(
           if (usesAstronomyTextures) {
             "astronomy/day.ktx.xz"
           } else {
             FilamentEarthAssetPaths.dayMapForMonth(month)
           }
         )
-        val nightMap: Texture = load(
+        val nightMap: TextureLease = load(
           if (usesAstronomyTextures) {
             "astronomy/night.ktx.xz"
           } else {
@@ -164,7 +162,7 @@ internal class FilamentEarthTextures private constructor(
           }
         )
         // Use the detailed texture in all wallpapers, even before MODIS arrives.
-        val cloudDetailMap: Texture = load(cloudDetailAsset(astronomyFiles))
+        val cloudDetailMap: TextureLease = load(cloudDetailAsset(astronomyFiles))
         val textures: FilamentEarthTextures = FilamentEarthTextures(
           usesAstronomyTextures = usesAstronomyTextures,
           dayMap = dayMap,
@@ -248,7 +246,7 @@ internal class FilamentEarthTextures private constructor(
           } else {
             createCloudMipBuffers(coverage, CloudTextureLayout.COVERAGE)
           },
-          propertyMipBuffers = if (properties == null) {
+          propertyMipBuffers = if (properties == null || signature.properties == previousSignature?.properties) {
             null
           } else {
             createCloudMipBuffers(properties, CloudTextureLayout.PROPERTIES)
@@ -271,11 +269,23 @@ internal class FilamentEarthTextures private constructor(
       return buffer
     }
 
-    private fun uploadCloudTexture(
+    private fun acquireCloudTexture(
       engine: Engine,
       mipBuffers: List<ByteBuffer>,
       layout: CloudTextureLayout,
+      checksum: Long,
       cleanup: FailureCleanupStack
+    ): TextureLease {
+      val lease: TextureLease = FilamentRuntime.acquireTexture("nasa/${layout.name}/$checksum") uploadCloud@{
+        return@uploadCloud uploadCloudTexture(engine, mipBuffers, layout)
+      }
+      return cleanup.own(lease, TextureLease::release)
+    }
+
+    private fun uploadCloudTexture(
+      engine: Engine,
+      mipBuffers: List<ByteBuffer>,
+      layout: CloudTextureLayout
     ): Texture {
       val texture: Texture = Texture
         .Builder()
@@ -286,14 +296,18 @@ internal class FilamentEarthTextures private constructor(
         .height(layout.faceSize)
         .levels(mipBuffers.size)
         .build(engine)
-      cleanup.register release@{
-        engine.destroyTexture(texture)
-        return@release
+      val cleanup: FailureCleanupStack = FailureCleanupStack()
+      cleanup.own(texture, engine::destroyTexture)
+      try {
+        for (level: Int in mipBuffers.indices) {
+          setCubemapImage(texture, engine, level, layout, mipBuffers[level])
+        }
+        cleanup.dismiss()
+        return texture
+      } catch (failure: Throwable) {
+        cleanup.cleanUpFailure(failure)
+        throw failure
       }
-      for (level: Int in mipBuffers.indices) {
-        setCubemapImage(texture, engine, level, layout, mipBuffers[level])
-      }
-      return texture
     }
 
     internal fun mipLevelCount(faceSize: Int): Int {
