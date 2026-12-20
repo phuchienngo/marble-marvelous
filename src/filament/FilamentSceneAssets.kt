@@ -73,7 +73,7 @@ internal class FilamentSceneAssets private constructor(
             FilamentEarthMesh.VERTEX_STRIDE_BYTES
           )
           .attribute(
-            VertexBuffer.VertexAttribute.CUSTOM0, VERTEX_BUFFER_INDEX, VertexBuffer.AttributeType.FLOAT4,
+            VertexBuffer.VertexAttribute.CUSTOM0, VERTEX_BUFFER_INDEX, VertexBuffer.AttributeType.FLOAT3,
             FilamentEarthMesh.NORMAL_OFFSET_BYTES, FilamentEarthMesh.VERTEX_STRIDE_BYTES
           )
           .build(engine),
