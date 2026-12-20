@@ -112,6 +112,7 @@ internal class FilamentStars private constructor(
   )
 
   companion object {
+    @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
     fun create(
       context: Context,
       engine: Engine,
@@ -195,8 +196,8 @@ internal class FilamentStars private constructor(
     ): Material = FilamentMaterialLoader.load(context, engine, MATERIAL_ASSET_PATH)
 
     private fun createSeeds(): List<StarSeed> {
-      val random = Random(STAR_SEED)
-      val seeds = ArrayList<StarSeed>(STAR_COUNT)
+      val random: Random = Random(STAR_SEED)
+      val seeds: MutableList<StarSeed> = ArrayList(STAR_COUNT)
       var starIndex = 0
       while (starIndex < STAR_COUNT) {
         seeds.add(
@@ -217,7 +218,7 @@ internal class FilamentStars private constructor(
     }
 
     private fun createIndices(): ShortArray {
-      val indices = ShortArray(STAR_COUNT * INDICES_PER_STAR)
+      val indices: ShortArray = ShortArray(STAR_COUNT * INDICES_PER_STAR)
       var offset = 0
       for (starIndex in 0 until STAR_COUNT) {
         val vertexOffset: Short = (starIndex * VERTICES_PER_STAR).toShort()

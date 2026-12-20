@@ -9,6 +9,7 @@ import android.util.Log
 import com.phuchienngo.marblemarvelous.R
 import com.phuchienngo.marblemarvelous.permissions.LocationPermissions
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.BufferedReader
 import java.util.Locale
 import java.util.TimeZone
 import javax.inject.Inject
@@ -25,6 +26,7 @@ constructor(
   private var countriesJson: String? = null
 
   @SuppressLint("MissingPermission")
+  @Suppress("ktlint:momo-kotlin-convention:no-scope-functions") // SharedPreferences.Editor.apply is an Android API.
   fun lastKnown(): GeoLocation {
     if (!LocationPermissions.isGranted(context)) {
       return getFallbackLocation()
@@ -76,9 +78,12 @@ constructor(
     return try {
       if (countriesJson == null) {
         countriesJson =
-          context.resources.openRawResource(R.raw.countries)
+          context.resources
+            .openRawResource(R.raw.countries)
             .bufferedReader()
-            .use { reader -> reader.readText() }
+            .use countryData@{ reader: BufferedReader ->
+              return@countryData reader.readText()
+            }
       }
       val locale: Locale =
         context.resources.configuration.locales
@@ -91,7 +96,7 @@ constructor(
     }
   }
 
-  private fun getSharedPreferences() =
+  private fun getSharedPreferences(): SharedPreferences =
     context
       .createDeviceProtectedStorageContext()
       .getSharedPreferences("location", 0)
@@ -101,7 +106,7 @@ constructor(
       json: String,
       country: String
     ): GeoLocation? {
-      val countryPattern =
+      val countryPattern: Regex =
         Regex(
           "\\\"${Regex.escape(country)}\\\"\\s*:\\s*\\[\\s*\\\"(?:\\\\.|[^\\\"])*\\\"\\s*," +
             "\\s*(-?\\d+(?:\\.\\d+)?)\\s*,\\s*(-?\\d+(?:\\.\\d+)?)"

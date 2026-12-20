@@ -10,17 +10,17 @@ internal object FilamentG3dbEarthMesh {
     val mesh: UbObject = requireFirstMesh(root.asObject())
     val layout: VertexLayout = parseVertexLayout(required(mesh, ATTRIBUTES_FIELD))
     val vertexFloats: UbArray = required(mesh, VERTICES_FIELD).asArray()
-    require(vertexFloats.size % layout.strideFloats == 0) {
-      "earth.g3db vertex data does not match declared attributes"
+    require(vertexFloats.size % layout.strideFloats == 0) invalidMesh@{
+      return@invalidMesh "earth.g3db vertex data does not match declared attributes"
     }
 
     val vertexCount: Int = vertexFloats.size / layout.strideFloats
-    require(vertexCount <= MAX_UNSIGNED_SHORT_INDEX + 1) {
-      "earth.g3db mesh must fit in a 16-bit index buffer"
+    require(vertexCount <= MAX_UNSIGNED_SHORT_INDEX + 1) invalidMesh@{
+      return@invalidMesh "earth.g3db mesh must fit in a 16-bit index buffer"
     }
 
-    val positions = FloatArray(vertexCount * FilamentEarthMeshData.POSITION_COMPONENTS)
-    val lookupNormals = FloatArray(vertexCount * FilamentEarthMeshData.LOOKUP_NORMAL_COMPONENTS)
+    val positions: FloatArray = FloatArray(vertexCount * FilamentEarthMeshData.POSITION_COMPONENTS)
+    val lookupNormals: FloatArray = FloatArray(vertexCount * FilamentEarthMeshData.LOOKUP_NORMAL_COMPONENTS)
     copyVertices(vertexFloats, layout, vertexCount, positions, lookupNormals)
 
     return FilamentEarthMeshData(
@@ -64,17 +64,17 @@ internal object FilamentG3dbEarthMesh {
     vertexCount: Int
   ): ShortArray {
     val parts: UbArray = required(mesh, PARTS_FIELD).asArray()
-    require(parts.size == EXPECTED_PART_COUNT) {
-      "earth.g3db must contain exactly one mesh part"
+    require(parts.size == EXPECTED_PART_COUNT) invalidMesh@{
+      return@invalidMesh "earth.g3db must contain exactly one mesh part"
     }
 
     val part: UbObject = required(parts, PART_INDEX).asObject()
     val indicesJson: UbArray = required(part, INDICES_FIELD).asArray()
-    val indices = ShortArray(indicesJson.size)
+    val indices: ShortArray = ShortArray(indicesJson.size)
     for (indexOffset in 0 until indicesJson.size) {
       val index: Int = indicesJson.getInt(indexOffset)
-      require(index in 0..<vertexCount) {
-        "earth.g3db index is outside the vertex range"
+      require(index in 0..<vertexCount) invalidMesh@{
+        return@invalidMesh "earth.g3db index is outside the vertex range"
       }
       indices[indexOffset] = index.toShort()
     }
@@ -88,30 +88,29 @@ internal object FilamentG3dbEarthMesh {
     var normalOffset = MISSING_OFFSET
 
     for (attributeIndex in 0 until attributeArray.size) {
-      when (val attributeName: String = attributeArray.getString(attributeIndex)) {
-        POSITION_ATTRIBUTE -> {
+      val attributeName: String = attributeArray.getString(attributeIndex)
+      when {
+        attributeName == POSITION_ATTRIBUTE -> {
           positionOffset = strideFloats
           strideFloats += POSITION_ATTRIBUTE_FLOATS
         }
 
-        NORMAL_ATTRIBUTE -> {
+        attributeName == NORMAL_ATTRIBUTE -> {
           normalOffset = strideFloats
           strideFloats += NORMAL_ATTRIBUTE_FLOATS
         }
 
-        TEXCOORD0_ATTRIBUTE -> {
-          strideFloats += TEXCOORD0_ATTRIBUTE_FLOATS
-        }
+        attributeName == TEXCOORD0_ATTRIBUTE -> strideFloats += TEXCOORD0_ATTRIBUTE_FLOATS
 
         else -> error("Unsupported earth.g3db vertex attribute: $attributeName")
       }
     }
 
-    require(positionOffset != MISSING_OFFSET) {
-      "earth.g3db must contain POSITION attribute"
+    require(positionOffset != MISSING_OFFSET) invalidMesh@{
+      return@invalidMesh "earth.g3db must contain POSITION attribute"
     }
-    require(normalOffset != MISSING_OFFSET) {
-      "earth.g3db must contain NORMAL attribute"
+    require(normalOffset != MISSING_OFFSET) invalidMesh@{
+      return@invalidMesh "earth.g3db must contain NORMAL attribute"
     }
 
     return VertexLayout(
@@ -123,8 +122,8 @@ internal object FilamentG3dbEarthMesh {
 
   private fun requireFirstMesh(root: UbObject): UbObject {
     val meshes: UbArray = required(root, MESHES_FIELD).asArray()
-    require(meshes.size == EXPECTED_MESH_COUNT) {
-      "earth.g3db must contain exactly one mesh"
+    require(meshes.size == EXPECTED_MESH_COUNT) invalidMesh@{
+      return@invalidMesh "earth.g3db must contain exactly one mesh"
     }
     return required(meshes, MESH_INDEX).asObject()
   }
@@ -133,8 +132,8 @@ internal object FilamentG3dbEarthMesh {
     value: UbObject,
     name: String
   ): UbValue =
-    requireNotNull(value.children[name]) {
-      "earth.g3db is missing '$name'"
+    requireNotNull(value.children[name]) invalidMesh@{
+      return@invalidMesh "earth.g3db is missing '$name'"
     }
 
   private fun required(
@@ -223,30 +222,28 @@ internal object FilamentG3dbEarthMesh {
 
     fun parse(): UbValue = parseValue(reader.readByte())
 
-    private fun parseValue(type: Byte): UbValue =
-      when (type) {
-        ARRAY_START -> parseArray()
-        OBJECT_START -> parseObject()
-        NULL_TYPE -> UbNull
-        TRUE_TYPE -> UbBoolean(true)
-        FALSE_TYPE -> UbBoolean(false)
-        BYTE_TYPE,
-        UNSIGNED_BYTE_TYPE -> UbNumber(readUnsignedByte().toDouble())
+    private fun parseValue(type: Byte): UbValue {
+      return when {
+        type == ARRAY_START -> parseArray()
+        type == OBJECT_START -> parseObject()
+        type == NULL_TYPE -> UbNull
+        type == TRUE_TYPE -> UbBoolean(value = true)
+        type == FALSE_TYPE -> UbBoolean(value = false)
+        type == BYTE_TYPE || type == UNSIGNED_BYTE_TYPE -> UbNumber(readUnsignedByte().toDouble())
 
-        OLD_SHORT_TYPE -> UbNumber(reader.readShort().toDouble())
-        OLD_INT_TYPE -> UbNumber(reader.readInt().toDouble())
-        INT_TYPE -> UbNumber(reader.readInt().toDouble())
-        LONG_TYPE -> UbNumber(reader.readLong().toDouble())
-        FLOAT_TYPE -> UbNumber(reader.readFloat().toDouble())
-        DOUBLE_TYPE -> UbNumber(reader.readDouble())
-        STRING_TYPE,
-        LONG_STRING_TYPE -> UbString(parseString(type))
+        type == OLD_SHORT_TYPE -> UbNumber(reader.readShort().toDouble())
+        type == OLD_INT_TYPE -> UbNumber(reader.readInt().toDouble())
+        type == INT_TYPE -> UbNumber(reader.readInt().toDouble())
+        type == LONG_TYPE -> UbNumber(reader.readLong().toDouble())
+        type == FLOAT_TYPE -> UbNumber(reader.readFloat().toDouble())
+        type == DOUBLE_TYPE -> UbNumber(reader.readDouble())
+        type == STRING_TYPE || type == LONG_STRING_TYPE -> UbString(parseString(type))
 
-        SMALL_DATA_TYPE,
-        LARGE_DATA_TYPE -> parseData(type)
+        type == SMALL_DATA_TYPE || type == LARGE_DATA_TYPE -> parseData(type)
 
         else -> error("Unsupported earth.g3db UBJSON type '${type.toInt().toChar()}'")
       }
+    }
 
     private fun parseArray(): UbArray {
       var type: Byte = reader.readByte()
@@ -270,7 +267,7 @@ internal object FilamentG3dbEarthMesh {
           }
       }
 
-      val values = ArrayList<UbValue>()
+      val values: MutableList<UbValue> = ArrayList()
       while (reader.available() > 0 && type != ARRAY_END) {
         values.add(parseValue(type))
         if (expectedSize > UNKNOWN_SIZE && values.size >= expectedSize) {
@@ -303,7 +300,7 @@ internal object FilamentG3dbEarthMesh {
         type = reader.readByte()
       }
 
-      val children = LinkedHashMap<String, UbValue>()
+      val children: MutableMap<String, UbValue> = LinkedHashMap()
       while (reader.available() > 0 && type != OBJECT_END) {
         val key: String = parseStringOptional(type)
         val childType: Byte =
@@ -329,8 +326,8 @@ internal object FilamentG3dbEarthMesh {
         } else {
           readUnsignedByte()
         }
-      val values = ArrayList<UbValue>(size)
-      repeat(size) {
+      val values: MutableList<UbValue> = ArrayList(size)
+      for (index: Int in 0 until size) {
         values.add(parseValue(dataType))
       }
       return UbArray(values)
@@ -338,9 +335,9 @@ internal object FilamentG3dbEarthMesh {
 
     private fun parseString(type: Byte): String {
       val size: Long =
-        when (type) {
-          LONG_STRING_TYPE -> parseSize(reader.readByte())
-          STRING_TYPE -> readUnsignedByte().toLong()
+        when {
+          type == LONG_STRING_TYPE -> parseSize(reader.readByte())
+          type == STRING_TYPE -> readUnsignedByte().toLong()
           else -> error("earth.g3db expected string marker")
         }
       return readString(size)
@@ -354,20 +351,21 @@ internal object FilamentG3dbEarthMesh {
       return readString(size)
     }
 
-    private fun parseSize(type: Byte): Long =
-      when (type) {
-        OLD_SHORT_TYPE -> readUnsignedByte().toLong()
-        OLD_INT_TYPE -> reader.readUnsignedShort().toLong()
-        INT_TYPE -> readUnsignedInt()
-        LONG_TYPE -> reader.readLong()
+    private fun parseSize(type: Byte): Long {
+      return when {
+        type == OLD_SHORT_TYPE -> readUnsignedByte().toLong()
+        type == OLD_INT_TYPE -> reader.readUnsignedShort().toLong()
+        type == INT_TYPE -> readUnsignedInt()
+        type == LONG_TYPE -> reader.readLong()
         else -> error("earth.g3db expected size marker")
       }
+    }
 
     private fun readString(size: Long): String {
-      require(size >= 0 && size <= Int.MAX_VALUE) {
-        "earth.g3db string size is out of range: $size"
+      require(size >= 0 && size <= Int.MAX_VALUE) invalidMesh@{
+        return@invalidMesh "earth.g3db string size is out of range: $size"
       }
-      val bytes = ByteArray(size.toInt())
+      val bytes: ByteArray = ByteArray(size.toInt())
       reader.readFully(bytes)
       return bytes.toString(Charsets.UTF_8)
     }

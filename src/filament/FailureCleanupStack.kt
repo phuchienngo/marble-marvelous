@@ -7,6 +7,14 @@ internal class FailureCleanupStack {
     actions.addFirst(action)
   }
 
+  fun <T> own(resource: T, release: (T) -> Unit): T {
+    register releaseResource@{
+      release(resource)
+      return@releaseResource
+    }
+    return resource
+  }
+
   fun dismiss() {
     actions.clear()
   }

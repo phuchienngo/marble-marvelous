@@ -12,10 +12,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
-import java.io.InputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.ByteBuffer
@@ -30,6 +31,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import kotlin.math.sqrt
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
@@ -46,60 +48,66 @@ constructor() {
     private set
 
   suspend fun generateCubeFaces(context: Context) {
-    generationMutex.withLock generationLock@{
-      withContext(Dispatchers.IO) ioContext@{
-        // Publish before dispatching back. A visibility change can cancel the
-        // caller after disk commit and discard the return value of withContext.
-        if (generateCubeFacesOnce(context)) {
-          cloudRevision++
-        }
-        return@ioContext
-      }
-      return@generationLock
+    publishCache coverage@{
+      return@coverage generateCubeFacesOnce(context)
     }
   }
 
   suspend fun generateCloudProperties(context: Context) {
-    generationMutex.withLock generationLock@{
-      withContext(Dispatchers.IO) measurements@{
-        val directory: File = context.cacheDir
-        val date: LocalDate = latestCompleteDate(LocalDate.now(ZoneOffset.UTC))
-        val destination: File = NasaCloudProperties.cacheFile(directory)
-        if (!isCacheCurrent(directory, date) ||
-          isCacheCurrent(destination, date, NasaCloudProperties.FACE_BYTES)
-        ) {
-          return@measurements
-        }
-        val height: ByteArray? = downloadProperty(context, date, NasaCloudProperty.HEIGHT)
-        val thickness: ByteArray? = downloadProperty(context, date, NasaCloudProperty.OPTICAL_THICKNESS)
-        if (height == null && thickness == null) {
-          return@measurements
-        }
-        val published: Boolean = writeCacheFile(destination, date) writeFace@{ index: Int, output: FileOutputStream ->
-          NasaCloudProperties.writeFace(index, height, thickness, output)
-          return@writeFace
-        }
-        if (published) {
+    publishCache properties@{
+      return@properties generateCloudPropertiesOnce(context)
+    }
+  }
+
+  private suspend fun publishCache(generate: suspend () -> Boolean) {
+    withContext(Dispatchers.IO) publish@{
+      generationMutex.withLock update@{
+        // Record a published file before cancellation can interrupt the caller.
+        if (generate()) {
           cloudRevision++
-          Log.i(TAG, "Published MODIS cloud properties for $date (height=${height != null}, thickness=${thickness != null})")
         }
-        return@measurements
+        return@update
       }
-      return@generationLock
+      return@publish
+    }
+  }
+
+  private suspend fun generateCloudPropertiesOnce(context: Context): Boolean {
+    val directory: File = context.cacheDir
+    val date: LocalDate = latestCompleteDate(LocalDate.now(ZoneOffset.UTC))
+    val destination: File = NasaCloudProperties.cacheFile(directory)
+    if (!isCacheCurrent(directory, date) ||
+      isCacheCurrent(destination, date, NasaCloudProperties.FACE_BYTES)
+    ) {
+      return false
+    }
+    val height: ByteArray? = downloadProperty(context, date, NasaCloudProperties.Product.HEIGHT)
+    val thickness: ByteArray? = downloadProperty(context, date, NasaCloudProperties.Product.OPTICAL_THICKNESS)
+    if (height == null && thickness == null) {
+      return false
+    }
+    return writeCacheFile(destination, date) writeFace@{ index: Int, output: FileOutputStream ->
+      NasaCloudProperties.writeFace(index, height, thickness, output)
+      return@writeFace
     }
   }
 
   private suspend fun downloadProperty(
     context: Context,
     date: LocalDate,
-    property: NasaCloudProperty
+    property: NasaCloudProperties.Product
   ): ByteArray? {
     val width: Int = NasaCloudProperties.WIDTH
     val height: Int = NasaCloudProperties.HEIGHT
     val bitmap: Bitmap = downloadCloudImage(date, property.layer, width, height) ?: return null
     try {
-      val palette: CloudPropertyPalette = CloudPropertyPalette(
-        context.assets.open(property.paletteAsset).bufferedReader().use { reader -> reader.readLines() }
+      val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(
+        context.assets
+          .open(property.paletteAsset)
+          .bufferedReader()
+          .use palette@{ reader: BufferedReader ->
+            return@palette reader.readLines()
+          }
       )
       val result: ByteArray = ByteArray(width * height)
       val pixels: IntArray = IntArray(width)
@@ -110,13 +118,14 @@ constructor() {
         for (x: Int in pixels.indices) {
           val encoded: Int = palette.decode(pixels[x])
           result[y * width + x] = encoded.toByte()
-          if (encoded != 0) {
-            measurements++
-          }
+          measurements += encoded.sign
         }
       }
       Log.i(TAG, "Decoded ${property.layer} for $date ($measurements pixels)")
-      return result.takeIf { measurements > 0 }
+      if (measurements == 0) {
+        return null
+      }
+      return result
     } finally {
       bitmap.recycle()
     }
@@ -135,7 +144,7 @@ constructor() {
       val date: LocalDate = observationDate.minusDays(daysAgo)
       for (layer: String in CLOUD_LAYERS) {
         currentCoroutineContext().ensureActive()
-        val bitmap: Bitmap = downloadCloudImage(date, layer) ?: continue
+        val bitmap: Bitmap = downloadCloudImage(date, layer, SOURCE_WIDTH, SOURCE_HEIGHT) ?: continue
         try {
           coveredPixels += mergeCloudBitmap(encodedClouds, bitmap)
         } finally {
@@ -173,8 +182,8 @@ constructor() {
   private suspend fun downloadCloudImage(
     date: LocalDate,
     layer: String,
-    width: Int = SOURCE_WIDTH,
-    height: Int = SOURCE_HEIGHT
+    width: Int,
+    height: Int
   ): Bitmap? {
     val uri: URI = cloudImageUri(date, layer, width, height)
     for (attempt: Int in 0 until DOWNLOAD_ATTEMPTS) {
@@ -496,11 +505,14 @@ constructor() {
     private val LEGACY_RAW_FACE_VERSIONS: Array<String> =
       arrayOf("-nasa-v5", "-cl-v4", "-shape-v3", "-shape-v2")
 
+    internal fun cloudImageUri(date: LocalDate, layer: String): URI =
+      cloudImageUri(date, layer, SOURCE_WIDTH, SOURCE_HEIGHT)
+
     internal fun cloudImageUri(
       date: LocalDate,
       layer: String,
-      width: Int = SOURCE_WIDTH,
-      height: Int = SOURCE_HEIGHT
+      width: Int,
+      height: Int
     ): URI =
       URI.create(
         "$WMS_BASE_URL?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1" +
@@ -532,11 +544,12 @@ constructor() {
         false
       }
 
-    internal fun readCachedFaces(cacheDirectory: File, buffer: ByteBuffer): Boolean =
-      readCache(cacheFile(cacheDirectory), buffer) != null
-
-    internal fun readCache(cacheFile: File, buffer: ByteBuffer, expectedDate: LocalDate? = null): LocalDate? =
-      try {
+    internal fun readCache(
+      cacheFile: File,
+      buffer: ByteBuffer,
+      expectedDate: LocalDate?
+    ): LocalDate? {
+      return try {
         RandomAccessFile(cacheFile, "r").use readFaces@{ file: RandomAccessFile ->
           val date: LocalDate = readObservationDate(file, buffer.remaining()) ?: return@readFaces null
           if (expectedDate != null && expectedDate != date) {
@@ -552,6 +565,7 @@ constructor() {
       } catch (_: IOException) {
         null
       }
+    }
 
     private fun readObservationDate(file: RandomAccessFile, faceBytes: Int): LocalDate? {
       if (file.length() != CACHE_HEADER_BYTES.toLong() + faceBytes) {
@@ -685,11 +699,21 @@ constructor() {
       require(nextRow.size == currentRow.size)
       require(outputRow.size == currentRow.size)
 
+      val rows: Array<ByteArray> = arrayOf(previousRow, currentRow, nextRow)
       for (x: Int in outputRow.indices) {
-        val centerCloud: Int = getCloudRowValue(currentRow, x)
-        val maxCloud: Int = getMaxCloudRowValue(previousRow, currentRow, nextRow, x)
-        val minCloud: Int = getMinCloudRowValue(previousRow, currentRow, nextRow, x)
-        outputRow[x] = shapeCloudValue(centerCloud, maxCloud, minCloud).toByte()
+        val center: Int = currentRow[x].toInt() and MAX_CLOUD_BYTE
+        val left: Int = maxOf(0, x - 1)
+        val right: Int = minOf(outputRow.lastIndex, x + 1)
+        var minimum: Int = center
+        var maximum: Int = center
+        for (row: ByteArray in rows) {
+          val leftCloud: Int = row[left].toInt() and MAX_CLOUD_BYTE
+          val middleCloud: Int = row[x].toInt() and MAX_CLOUD_BYTE
+          val rightCloud: Int = row[right].toInt() and MAX_CLOUD_BYTE
+          minimum = minOf(minimum, minOf(leftCloud, middleCloud, rightCloud))
+          maximum = maxOf(maximum, maxOf(leftCloud, middleCloud, rightCloud))
+        }
+        outputRow[x] = shapeCloudValue(center, maximum, minimum).toByte()
       }
     }
 
@@ -724,50 +748,6 @@ constructor() {
     ): Double {
       val widthDouble: Double = width.toDouble()
       return ((sourceX % widthDouble) + widthDouble) % widthDouble
-    }
-
-    private fun getCloudRowValue(
-      row: ByteArray,
-      x: Int
-    ): Int {
-      val clampedX: Int = x.coerceIn(0, row.size - 1)
-      return row[clampedX].toInt() and MAX_CLOUD_BYTE
-    }
-
-    private fun getMaxCloudRowValue(
-      previousRow: ByteArray,
-      currentRow: ByteArray,
-      nextRow: ByteArray,
-      x: Int
-    ): Int {
-      var maxCloud: Int = getCloudRowValue(currentRow, x)
-      maxCloud = max(maxCloud, getCloudRowValue(previousRow, x - 1))
-      maxCloud = max(maxCloud, getCloudRowValue(previousRow, x))
-      maxCloud = max(maxCloud, getCloudRowValue(previousRow, x + 1))
-      maxCloud = max(maxCloud, getCloudRowValue(currentRow, x - 1))
-      maxCloud = max(maxCloud, getCloudRowValue(currentRow, x + 1))
-      maxCloud = max(maxCloud, getCloudRowValue(nextRow, x - 1))
-      maxCloud = max(maxCloud, getCloudRowValue(nextRow, x))
-      maxCloud = max(maxCloud, getCloudRowValue(nextRow, x + 1))
-      return maxCloud
-    }
-
-    private fun getMinCloudRowValue(
-      previousRow: ByteArray,
-      currentRow: ByteArray,
-      nextRow: ByteArray,
-      x: Int
-    ): Int {
-      var minCloud: Int = getCloudRowValue(currentRow, x)
-      minCloud = min(minCloud, getCloudRowValue(previousRow, x - 1))
-      minCloud = min(minCloud, getCloudRowValue(previousRow, x))
-      minCloud = min(minCloud, getCloudRowValue(previousRow, x + 1))
-      minCloud = min(minCloud, getCloudRowValue(currentRow, x - 1))
-      minCloud = min(minCloud, getCloudRowValue(currentRow, x + 1))
-      minCloud = min(minCloud, getCloudRowValue(nextRow, x - 1))
-      minCloud = min(minCloud, getCloudRowValue(nextRow, x))
-      minCloud = min(minCloud, getCloudRowValue(nextRow, x + 1))
-      return minCloud
     }
 
     private fun shapeCloudValue(

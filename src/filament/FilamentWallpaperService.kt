@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
 
 @AndroidEntryPoint(WallpaperService::class)
 open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
-  private val rendererCleanup = FilamentRendererCleanup()
+  private val rendererCleanup: FilamentRendererCleanup = FilamentRendererCleanup(Dispatchers.IO)
   internal open val style: EarthStyle = EarthStyle.SEASONAL
 
   @Inject
@@ -48,6 +48,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       )
     private var refreshJob: Job? = null
 
+    @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
     override fun onCreate(surfaceHolder: SurfaceHolder) {
       super.onCreate(surfaceHolder)
       setTouchEventsEnabled(false)
@@ -288,12 +289,4 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     private const val TARGET_FPS: Int = 18
     private const val FRAME_INTERVAL_MILLIS: Long = MILLIS_PER_SECOND / TARGET_FPS
   }
-}
-
-class AstronomyEarthWallpaperService : FilamentWallpaperService() {
-  internal override val style: EarthStyle = EarthStyle.ASTRONOMY
-}
-
-class AstronomyDetailWallpaperService : FilamentWallpaperService() {
-  internal override val style: EarthStyle = EarthStyle.ASTRONOMY_DETAIL
 }

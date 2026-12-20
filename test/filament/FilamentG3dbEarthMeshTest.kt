@@ -4,14 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.InputStream
 
 class FilamentG3dbEarthMeshTest {
   @Test
   fun loadsOriginalEarthMeshWithExpectedCounts() {
-    val mesh: FilamentEarthMeshData =
-      earthAsset().inputStream().use { input ->
-        FilamentG3dbEarthMesh.load(input)
-      }
+    val mesh: FilamentEarthMeshData = loadMesh()
 
     assertEquals(5122, mesh.vertexCount)
     assertEquals(29520, mesh.indexCount)
@@ -21,10 +19,7 @@ class FilamentG3dbEarthMeshTest {
 
   @Test
   fun copiesOriginalPositionsAndLookupNormals() {
-    val mesh: FilamentEarthMeshData =
-      earthAsset().inputStream().use { input ->
-        FilamentG3dbEarthMesh.load(input)
-      }
+    val mesh: FilamentEarthMeshData = loadMesh()
 
     assertEquals(-0.005078f, mesh.positions[0], EPSILON)
     assertEquals(-1.314069f, mesh.positions[1], EPSILON)
@@ -38,10 +33,7 @@ class FilamentG3dbEarthMeshTest {
 
   @Test
   fun keepsIndicesInsideVertexRange() {
-    val mesh: FilamentEarthMeshData =
-      earthAsset().inputStream().use { input ->
-        FilamentG3dbEarthMesh.load(input)
-      }
+    val mesh: FilamentEarthMeshData = loadMesh()
 
     for (index in mesh.indices) {
       val vertexIndex: Int = index.toInt() and UNSIGNED_SHORT_MASK
@@ -50,10 +42,14 @@ class FilamentG3dbEarthMeshTest {
     }
   }
 
-  private fun earthAsset(): File {
-    val file = File("assets/earth/earth.g3db")
-    return file.takeIf { it.exists() }
-      ?: error("Unable to find earth.g3db from ${File(".").absolutePath}")
+  private fun loadMesh(): FilamentEarthMeshData {
+    val file: File = File("assets/earth/earth.g3db")
+    check(file.isFile) {
+      return@check "Unable to find earth.g3db from ${File(".").absolutePath}"
+    }
+    return file.inputStream().use meshAsset@{ input: InputStream ->
+      return@meshAsset FilamentG3dbEarthMesh.load(input)
+    }
   }
 
   companion object {

@@ -36,7 +36,10 @@ object DateUtils {
   private fun dayRatio(
     instant: Instant,
     timeZone: ZoneId
-  ): Float = instant.atZone(timeZone).toLocalTime().toSecondOfDay() / SECONDS_IN_A_DAY
+  ): Float = instant
+    .atZone(timeZone)
+    .toLocalTime()
+    .toSecondOfDay() / SECONDS_IN_A_DAY
 
   private val DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
   private const val SECONDS_IN_A_DAY: Float = 86400.0f

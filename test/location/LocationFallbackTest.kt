@@ -22,7 +22,7 @@ class LocationFallbackTest {
 
   @Test
   fun parsesCountryFallbackWithoutSerializationRuntime() {
-    val json = """{"VNM":["Vietnam",16.0,106.0]}"""
+    val json: String = """{"VNM":["Vietnam",16.0,106.0]}"""
 
     assertEquals(
       GeoLocation(longitudeDegrees = 106.0f, latitudeDegrees = 16.0f),

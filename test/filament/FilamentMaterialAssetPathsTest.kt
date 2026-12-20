@@ -26,15 +26,17 @@ class FilamentMaterialAssetPathsTest {
       )
 
     for (assetPath in materialAssetPaths) {
-      val assetFile = File(assetDirectory(), assetPath)
+      val assetFile: File = File(assetDirectory(), assetPath)
       assertTrue("$assetPath should exist", assetFile.isFile)
       assertTrue("$assetPath should not be empty", assetFile.length() > 0L)
     }
   }
 
   private fun assetDirectory(): File {
-    val dir = File("assets")
-    return dir.takeIf { it.isDirectory }
-      ?: error("Unable to find main asset directory from ${File(".").absolutePath}")
+    val dir: File = File("assets")
+    check(dir.isDirectory) {
+      return@check "Unable to find assets from ${File(".").absolutePath}"
+    }
+    return dir
   }
 }

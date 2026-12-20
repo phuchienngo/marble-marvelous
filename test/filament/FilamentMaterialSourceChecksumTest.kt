@@ -35,23 +35,21 @@ class FilamentMaterialSourceChecksumTest {
   @Test
   fun materialSourcesMatchRecordedChecksums() {
     val materialsDir: File = materialsDirectory()
-    val checksumFile = File(materialsDir, CHECKSUM_FILE)
+    val checksumFile: File = File(materialsDir, CHECKSUM_FILE)
     assertTrue("Missing $CHECKSUM_FILE", checksumFile.isFile)
 
-    val recorded: Map<String, String> =
-      checksumFile
-        .readLines()
-        .filter { line -> line.isNotBlank() }
-        .associate { line ->
-          val separator: Int = line.indexOf('=')
-          line.substring(0, separator) to line.substring(separator + 1)
-        }
-
-    val matFiles: List<File> =
-      materialsDir
-        .listFiles { candidate -> candidate.extension == "mat" }
-        ?.sortedBy { it.name }
-        .orEmpty()
+    val recorded: MutableMap<String, String> = mutableMapOf()
+    for (line: String in checksumFile.readLines()) {
+      if (!line.isBlank()) {
+        val separator: Int = line.indexOf('=')
+        recorded[line.substring(0, separator)] = line.substring(separator + 1)
+      }
+    }
+    val matFiles: Array<out File> = materialsDir
+      .listFiles { file: File ->
+        return@listFiles file.extension == "mat"
+      }
+      .orEmpty()
     assertTrue("No .mat sources found in $materialsDir", matFiles.isNotEmpty())
 
     for (matFile: File in matFiles) {
@@ -74,12 +72,16 @@ class FilamentMaterialSourceChecksumTest {
     MessageDigest
       .getInstance("SHA-256")
       .digest(file.readBytes())
-      .joinToString("") { byte -> "%02x".format(byte) }
+      .joinToString("") { byte: Byte ->
+        return@joinToString "%02x".format(byte)
+      }
 
   private fun materialsDirectory(): File {
-    val dir = File("materials")
-    return dir.takeIf { it.isDirectory }
-      ?: error("Unable to find materials directory from ${File(".").absolutePath}")
+    val dir: File = File("materials")
+    check(dir.isDirectory) {
+      return@check "Unable to find materials directory from ${File(".").absolutePath}"
+    }
+    return dir
   }
 
   private companion object {

@@ -3,12 +3,11 @@ package com.phuchienngo.marblemarvelous.filament
 import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 internal class FilamentRendererCleanup(
-  dispatcher: CoroutineDispatcher = Dispatchers.IO
+  dispatcher: CoroutineDispatcher
 ) {
   private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + dispatcher)
 

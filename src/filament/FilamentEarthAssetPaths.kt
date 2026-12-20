@@ -5,12 +5,12 @@ internal object FilamentEarthAssetPaths {
   const val NIGHT_MAP: String = "earth/nightMap.ktx"
 
   fun dayMapForMonth(month: Int): String {
-    require(month in MIN_MONTH..MAX_MONTH) {
-      "month must be in 1..12"
+    require(month in MIN_MONTH..MAX_MONTH) validMonth@{
+      return@validMonth "month must be in 1..12"
     }
-    return when (month) {
-      !in MARCH..NOVEMBER -> "earth/dayMap-Winter.ktx"
-      in JUNE..<SEPTEMBER -> "earth/dayMap-Summer.ktx"
+    return when {
+      month !in MARCH..NOVEMBER -> "earth/dayMap-Winter.ktx"
+      month in JUNE..<SEPTEMBER -> "earth/dayMap-Summer.ktx"
       else -> "earth/dayMap-Spring-Fall.ktx"
     }
   }

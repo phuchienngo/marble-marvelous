@@ -9,5 +9,7 @@ internal object FilamentUploadBuffers {
    * reclaimed. No extra bookkeeping is required on our side, so the callback
    * itself is a no-op.
    */
-  val RELEASE_AFTER_UPLOAD: Runnable = Runnable {}
+  val RELEASE_AFTER_UPLOAD: Runnable = Runnable release@{
+    return@release
+  }
 }

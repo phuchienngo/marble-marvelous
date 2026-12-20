@@ -8,7 +8,7 @@ internal object FilamentCameraFraming {
   fun offsetFor(
     date: Instant,
     isPreview: Boolean,
-    style: EarthStyle = EarthStyle.SEASONAL
+    style: EarthStyle
   ): Vec3 {
     if (style == EarthStyle.ASTRONOMY_DETAIL) {
       return DETAIL_CENTERED_OFFSET

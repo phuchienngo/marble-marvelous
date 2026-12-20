@@ -11,7 +11,7 @@ import kotlin.coroutines.CoroutineContext
 class WallpaperLifecycleRegressionTest {
   @Test
   fun motionClockPreservesElapsedVisibleTimeAcrossPauseAndResume() {
-    val clock = FilamentEarthMotionClock()
+    val clock: FilamentEarthMotionClock = FilamentEarthMotionClock()
 
     clock.setPaused(paused = false, frameTimeNanos = secondsToNanos(10L))
     assertEquals(5.0f, clock.elapsedSeconds(secondsToNanos(15L)), EPSILON)
@@ -24,7 +24,7 @@ class WallpaperLifecycleRegressionTest {
 
   @Test
   fun motionClockIgnoresRepeatedResume() {
-    val clock = FilamentEarthMotionClock()
+    val clock: FilamentEarthMotionClock = FilamentEarthMotionClock()
 
     clock.setPaused(paused = false, frameTimeNanos = secondsToNanos(10L))
     clock.setPaused(paused = false, frameTimeNanos = secondsToNanos(12L))
@@ -36,7 +36,7 @@ class WallpaperLifecycleRegressionTest {
   fun refreshRegistrationTracksVisibilityTransitions() {
     var starts = 0
     var stops = 0
-    val registration =
+    val registration: WallpaperRefreshRegistration =
       WallpaperRefreshRegistration(
         start = startRefresh@{
           starts++
@@ -61,7 +61,7 @@ class WallpaperLifecycleRegressionTest {
   fun closingRefreshRegistrationBalancesVisibleRegistration() {
     var starts = 0
     var stops = 0
-    val registration =
+    val registration: WallpaperRefreshRegistration =
       WallpaperRefreshRegistration(
         start = startRefresh@{
           starts++
@@ -83,8 +83,8 @@ class WallpaperLifecycleRegressionTest {
 
   @Test
   fun rendererCleanupDoesNotRunInlineOnCaller() {
-    val dispatcher = QueuedDispatcher()
-    val cleanup = FilamentRendererCleanup(dispatcher)
+    val dispatcher: QueuedDispatcher = QueuedDispatcher()
+    val cleanup: FilamentRendererCleanup = FilamentRendererCleanup(dispatcher)
     var destroyed = false
 
     cleanup.submit destroyRenderer@{
@@ -114,8 +114,10 @@ class WallpaperLifecycleRegressionTest {
       tasks.addLast(block)
     }
 
+    @Suppress("ktlint:momo-kotlin-convention:no-scope-functions") // Runnable.run is a Java interface method.
     fun runNext() {
-      tasks.removeFirst().run()
+      val block: Runnable = tasks.removeFirst()
+      block.run()
     }
   }
 }

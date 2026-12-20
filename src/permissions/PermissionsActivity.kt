@@ -35,7 +35,12 @@ open class PermissionsActivity : Activity() {
     content.setPadding(padding, padding, padding, padding)
     content.setBackgroundColor(Color.rgb(13, 24, 41))
     val title: TextView = TextView(this)
-    title.setText(if (showCollection) R.string.app_name else R.string.permissions_activity)
+    val titleId: Int = if (showCollection) {
+      R.string.app_name
+    } else {
+      R.string.permissions_activity
+    }
+    title.setText(titleId)
     title.setTextColor(Color.WHITE)
     title.textSize = 22f
     content.addView(title)
@@ -115,7 +120,8 @@ open class PermissionsActivity : Activity() {
     location.isEnabled = !granted
     if (granted) {
       // Capture an available fix while the settings activity has foreground access.
-      EntryPointAccessors.fromApplication(this, LocationEntryPoint::class.java)
+      EntryPointAccessors
+        .fromApplication(this, LocationEntryPoint::class.java)
         .userLocationEarth()
         .lastKnown()
       location.setText(R.string.location_enabled)
@@ -133,8 +139,4 @@ open class PermissionsActivity : Activity() {
   interface LocationEntryPoint {
     fun userLocationEarth(): UserLocationEarth
   }
-}
-
-class EarthCollectionActivity : PermissionsActivity() {
-  override val showCollection: Boolean = true
 }

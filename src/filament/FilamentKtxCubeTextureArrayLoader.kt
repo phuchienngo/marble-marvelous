@@ -10,13 +10,15 @@ internal object FilamentKtxCubeTextureArrayLoader {
     engine: Engine,
     buffer: ByteBuffer
   ): Texture {
-    val reader: ByteBuffer = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
+    val reader: ByteBuffer = buffer
+      .duplicate()
+      .order(ByteOrder.LITTLE_ENDIAN)
     validateIdentifier(reader)
 
     reader.position(HEADER_FIELDS_OFFSET)
     val endianness: Int = reader.int
-    require(endianness == LITTLE_ENDIAN_MARKER) {
-      "Only little-endian KTX1 files are supported"
+    require(endianness == LITTLE_ENDIAN_MARKER) ktxHeader@{
+      return@ktxHeader "Only little-endian KTX1 files are supported"
     }
     val glType: Int = reader.int
     reader.int
@@ -31,23 +33,23 @@ internal object FilamentKtxCubeTextureArrayLoader {
     val mipLevelCount: Int = reader.int
     val keyValueBytes: Int = reader.int
 
-    require(glType == COMPRESSED_GL_TYPE && glFormat == COMPRESSED_GL_FORMAT) {
-      "Only compressed KTX1 cubemaps are supported"
+    require(glType == COMPRESSED_GL_TYPE && glFormat == COMPRESSED_GL_FORMAT) ktxHeader@{
+      return@ktxHeader "Only compressed KTX1 cubemaps are supported"
     }
-    require(pixelDepth == 0 && arrayElements == 0 && faceCount == CUBEMAP_FACE_COUNT) {
-      "KTX1 texture must be a cubemap"
+    require(pixelDepth == 0 && arrayElements == 0 && faceCount == CUBEMAP_FACE_COUNT) ktxHeader@{
+      return@ktxHeader "KTX1 texture must be a cubemap"
     }
-    require(pixelWidth == pixelHeight && pixelWidth > 0) {
-      "KTX1 cubemap faces must be square"
+    require(pixelWidth == pixelHeight && pixelWidth > 0) ktxHeader@{
+      return@ktxHeader "KTX1 cubemap faces must be square"
     }
-    require(mipLevelCount > 0) {
-      "KTX1 cubemap must contain explicit mip levels"
+    require(mipLevelCount > 0) ktxHeader@{
+      return@ktxHeader "KTX1 cubemap must contain explicit mip levels"
     }
 
     val format: Texture.InternalFormat = internalFormat(glInternalFormat)
     val compressedFormat: Texture.CompressedFormat = compressedFormat(glInternalFormat)
-    require(Texture.isTextureFormatSupported(engine, format)) {
-      "KTX1 compressed texture format $format is not supported by ${engine.backend}"
+    require(Texture.isTextureFormatSupported(engine, format)) ktxHeader@{
+      return@ktxHeader "KTX1 compressed texture format $format is not supported by ${engine.backend}"
     }
 
     val texture: Texture =
@@ -69,7 +71,8 @@ internal object FilamentKtxCubeTextureArrayLoader {
       val facePadding: Int = padding4(faceBytes)
       val uploadLayout: CubemapUploadLayout = cubemapUploadLayout(faceBytes)
       val levelBuffer: ByteBuffer = bufferSlice(buffer, offset, uploadLayout.levelBytes)
-      texture.setCubemapLevel(
+      setCubemapLevel(
+        texture = texture,
         engine = engine,
         level = level,
         buffer = levelBuffer,
@@ -84,8 +87,8 @@ internal object FilamentKtxCubeTextureArrayLoader {
 
   private fun validateIdentifier(reader: ByteBuffer) {
     for (index in KTX_IDENTIFIER.indices) {
-      require(reader.get(index) == KTX_IDENTIFIER[index]) {
-        "Invalid KTX1 identifier"
+      require(reader.get(index) == KTX_IDENTIFIER[index]) ktxHeader@{
+        return@ktxHeader "Invalid KTX1 identifier"
       }
     }
   }
@@ -98,22 +101,26 @@ internal object FilamentKtxCubeTextureArrayLoader {
     val duplicate: ByteBuffer = buffer.duplicate()
     duplicate.position(offset)
     duplicate.limit(offset + byteCount)
-    return duplicate.slice().order(ByteOrder.nativeOrder())
+    return duplicate
+      .slice()
+      .order(ByteOrder.nativeOrder())
   }
 
-  private fun internalFormat(glInternalFormat: Int): Texture.InternalFormat =
-    when (glInternalFormat) {
-      GL_COMPRESSED_RGB8_ETC2 -> Texture.InternalFormat.ETC2_RGB8
-      GL_COMPRESSED_SRGB8_ETC2 -> Texture.InternalFormat.ETC2_SRGB8
+  private fun internalFormat(glInternalFormat: Int): Texture.InternalFormat {
+    return when {
+      glInternalFormat == GL_COMPRESSED_RGB8_ETC2 -> Texture.InternalFormat.ETC2_RGB8
+      glInternalFormat == GL_COMPRESSED_SRGB8_ETC2 -> Texture.InternalFormat.ETC2_SRGB8
       else -> error("Unsupported KTX1 compressed internal format: $glInternalFormat")
     }
+  }
 
-  private fun compressedFormat(glInternalFormat: Int): Texture.CompressedFormat =
-    when (glInternalFormat) {
-      GL_COMPRESSED_RGB8_ETC2 -> Texture.CompressedFormat.ETC2_RGB8
-      GL_COMPRESSED_SRGB8_ETC2 -> Texture.CompressedFormat.ETC2_SRGB8
+  private fun compressedFormat(glInternalFormat: Int): Texture.CompressedFormat {
+    return when {
+      glInternalFormat == GL_COMPRESSED_RGB8_ETC2 -> Texture.CompressedFormat.ETC2_RGB8
+      glInternalFormat == GL_COMPRESSED_SRGB8_ETC2 -> Texture.CompressedFormat.ETC2_SRGB8
       else -> error("Unsupported KTX1 compressed format: $glInternalFormat")
     }
+  }
 
   private fun padding4(value: Int): Int =
     (FOUR_BYTE_ALIGNMENT - value % FOUR_BYTE_ALIGNMENT) % FOUR_BYTE_ALIGNMENT
@@ -126,14 +133,15 @@ internal object FilamentKtxCubeTextureArrayLoader {
     )
   }
 
-  private fun Texture.setCubemapLevel(
+  private fun setCubemapLevel(
+    texture: Texture,
     engine: Engine,
     level: Int,
     buffer: ByteBuffer,
     compressedFormat: Texture.CompressedFormat,
     uploadLayout: CubemapUploadLayout
   ) {
-    val descriptor =
+    val descriptor: Texture.PixelBufferDescriptor =
       Texture.PixelBufferDescriptor(
         buffer,
         compressedFormat,
@@ -142,14 +150,14 @@ internal object FilamentKtxCubeTextureArrayLoader {
     // A callback makes Filament hold a reference to the upload buffer until the
     // async GPU upload completes, then release it (so it can be reclaimed).
     descriptor.setCallback(null, FilamentUploadBuffers.RELEASE_AFTER_UPLOAD)
-    setImage(
+    texture.setImage(
       engine,
       level,
       0,
       0,
       0,
-      getWidth(level),
-      getHeight(level),
+      texture.getWidth(level),
+      texture.getHeight(level),
       CUBEMAP_FACE_COUNT,
       descriptor
     )

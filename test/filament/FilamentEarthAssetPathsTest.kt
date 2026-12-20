@@ -2,6 +2,8 @@ package com.phuchienngo.marblemarvelous.filament
 
 import com.google.android.filament.Texture
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
@@ -17,9 +19,9 @@ class FilamentEarthAssetPathsTest {
   @Test
   fun astronomyRequiresAllThreeTextures() {
     val complete: Set<String> = setOf("day.ktx", "night.ktx", "clouds.ktx")
-    assertEquals(true, FilamentEarthTextures.hasAstronomySet(complete))
+    assertTrue(FilamentEarthTextures.hasAstronomySet(complete))
     for (missing: String in complete) {
-      assertEquals(false, FilamentEarthTextures.hasAstronomySet(complete - missing))
+      assertFalse(FilamentEarthTextures.hasAstronomySet(complete - missing))
     }
   }
 
@@ -30,7 +32,8 @@ class FilamentEarthAssetPathsTest {
       return
     }
     for ((name, size) in mapOf("day" to 2048, "night" to 1984, "clouds" to 1024)) {
-      val data: ByteBuffer = ByteBuffer.wrap(File(directory, "$name.ktx").readBytes())
+      val data: ByteBuffer = ByteBuffer
+        .wrap(File(directory, "$name.ktx").readBytes())
         .order(ByteOrder.LITTLE_ENDIAN)
       assertEquals(0x9274, data.getInt(28))
       assertEquals(size, data.getInt(36))
@@ -50,18 +53,16 @@ class FilamentEarthAssetPathsTest {
 
   @Test
   fun usesEveryBundledSeasonalDayMapAsset() {
-    val bundledDayMaps: Set<String> =
-      earthAssetDirectory()
-        .listFiles { file: File ->
-          file.name.startsWith(DAY_MAP_PREFIX) && file.name.endsWith(KTX_EXTENSION)
-        }
-        ?.map { file: File -> "earth/${file.name}" }
-        ?.toSet()
-        ?: emptySet()
-    val usedDayMaps: Set<String> =
-      (1..12)
-        .map { month: Int -> FilamentEarthAssetPaths.dayMapForMonth(month) }
-        .toSet()
+    val bundledDayMaps: MutableSet<String> = mutableSetOf()
+    for (file: File in earthAssetDirectory().listFiles().orEmpty()) {
+      if (file.name.startsWith(DAY_MAP_PREFIX) && file.name.endsWith(KTX_EXTENSION)) {
+        bundledDayMaps.add("earth/${file.name}")
+      }
+    }
+    val usedDayMaps: MutableSet<String> = mutableSetOf()
+    for (month: Int in 1..12) {
+      usedDayMaps.add(FilamentEarthAssetPaths.dayMapForMonth(month))
+    }
 
     assertEquals(
       "Every bundled dayMap-*.ktx asset should be reachable from dayMapForMonth.",
@@ -98,6 +99,26 @@ class FilamentEarthAssetPathsTest {
   }
 
   @Test
+  fun downsamplesCloudPropertiesWithinEachFaceAndChannel() {
+    val base: ByteBuffer = ByteBuffer.allocate(6 * 2 * 2 * 4)
+    for (face: Int in 0 until 6) {
+      for (pixel: Int in 0 until 4) {
+        for (channel: Int in 0 until 4) {
+          base.put((face * 32 + pixel * 4 + channel).toByte())
+        }
+      }
+    }
+    base.flip()
+    val mip: ByteBuffer = FilamentEarthTextures.downsampleCloudFaces(base, sourceFaceSize = 2, channels = 4)
+    assertEquals(24, mip.remaining())
+    for (face: Int in 0 until 6) {
+      for (channel: Int in 0 until 4) {
+        assertEquals(face * 32 + channel + 6, mip.get().toInt() and 0xFF)
+      }
+    }
+  }
+
+  @Test
   fun earthTexturesUseCubemapSamplingAcrossFaceEdges() {
     assertEquals(
       Texture.Sampler.SAMPLER_CUBEMAP,
@@ -124,9 +145,11 @@ class FilamentEarthAssetPathsTest {
   }
 
   private fun earthAssetDirectory(): File {
-    val dir = File("assets/earth")
-    return dir.takeIf { it.isDirectory }
-      ?: error("Unable to find earth asset directory from ${File(".").absolutePath}")
+    val dir: File = File("assets/earth")
+    check(dir.isDirectory) {
+      return@check "Unable to find assets/earth from ${File(".").absolutePath}"
+    }
+    return dir
   }
 
   private companion object {

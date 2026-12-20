@@ -1,14 +1,15 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import com.phuchienngo.marblemarvelous.earth.EarthLocationMath
+import com.phuchienngo.marblemarvelous.math.Vec3
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FilamentSunDirectionTest {
   @Test
   fun solarDirectionMatchesEarthDaylightConvention() {
-    val morningDirection = FilamentSunDirection.solarDirectionForDayOfYear(JUNE_28_DAY_OF_YEAR)
-    val morningSurface =
+    val morningDirection: Vec3 = FilamentSunDirection.solarDirectionForDayOfYear(JUNE_28_DAY_OF_YEAR)
+    val morningSurface: Vec3 =
       EarthLocationMath
         .locationSurface(
           longitudeDegrees = HANOI_LONGITUDE,
@@ -17,8 +18,8 @@ class FilamentSunDirectionTest {
           earthRotationDegrees = FULL_ROTATION_DEGREES * VIETNAM_09_13_UTC_DAY_RATIO
         )
         .normalized()
-    val midnightDirection = FilamentSunDirection.solarDirectionForDayOfYear(JUNE_27_DAY_OF_YEAR)
-    val midnightSurface =
+    val midnightDirection: Vec3 = FilamentSunDirection.solarDirectionForDayOfYear(JUNE_27_DAY_OF_YEAR)
+    val midnightSurface: Vec3 =
       EarthLocationMath
         .locationSurface(
           longitudeDegrees = HANOI_LONGITUDE,
@@ -34,7 +35,7 @@ class FilamentSunDirectionTest {
 
   @Test
   fun localDirectionReflectsRealtimeDayAndNightForSameUtcTime() {
-    val localSunDirection =
+    val localSunDirection: Vec3 =
       FilamentSunDirection.localDirectionForEarthRotation(
         dayOfYear = JULY_04_DAY_OF_YEAR,
         earthRotationRadians =
@@ -42,7 +43,7 @@ class FilamentSunDirectionTest {
             utcDayRatio = JULY_04_06_00_UTC_DAY_RATIO
           )
       )
-    val vietnamSurface =
+    val vietnamSurface: Vec3 =
       EarthLocationMath
         .locationSurface(
           longitudeDegrees = HO_CHI_MINH_LONGITUDE,
@@ -51,7 +52,7 @@ class FilamentSunDirectionTest {
           earthRotationDegrees = 0.0f
         )
         .normalized()
-    val newYorkSurface =
+    val newYorkSurface: Vec3 =
       EarthLocationMath
         .locationSurface(
           longitudeDegrees = NEW_YORK_LONGITUDE,

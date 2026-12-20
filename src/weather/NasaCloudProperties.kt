@@ -4,32 +4,33 @@ import java.io.File
 import java.io.OutputStream
 import kotlin.math.floor
 
-internal enum class NasaCloudProperty(val layer: String, val paletteAsset: String) {
-  HEIGHT("MODIS_Aqua_Cloud_Top_Height_Day", "weather/cloud_top_height.txt"),
-  OPTICAL_THICKNESS("MODIS_Aqua_Cloud_Optical_Thickness", "weather/cloud_optical_thickness.txt")
-}
-
-internal class CloudPropertyPalette(lines: List<String>) {
-  private val entries: Map<Int, Int> = buildMap {
-    for (line: String in lines) {
-      if (line.isBlank() || line.startsWith("#")) {
-        continue
-      }
-      val separator: Int = line.indexOf(' ')
-      put(line.substring(0, separator).toInt(16), line.substring(separator + 1).toInt())
-    }
-  }
-
-  // Zero marks missing data. Encoded value 1 is a valid physical zero.
-  fun decode(argb: Int): Int {
-    if (argb.ushr(24) != 255) {
-      return 0
-    }
-    return entries[argb and 0xFFFFFF] ?: 0
-  }
-}
-
 internal object NasaCloudProperties {
+  enum class Product(val layer: String, val paletteAsset: String) {
+    HEIGHT("MODIS_Aqua_Cloud_Top_Height_Day", "weather/cloud_top_height.txt"),
+    OPTICAL_THICKNESS("MODIS_Aqua_Cloud_Optical_Thickness", "weather/cloud_optical_thickness.txt")
+  }
+
+  class Palette(lines: List<String>) {
+    private val entries: Map<Int, Int> = buildMap colors@{
+      for (line: String in lines) {
+        if (line.isBlank() || line.startsWith("#")) {
+          continue
+        }
+        val separator: Int = line.indexOf(' ')
+        put(line.substring(0, separator).toInt(16), line.substring(separator + 1).toInt())
+      }
+      return@colors
+    }
+
+    // Zero marks missing data. Encoded value 1 is a valid physical zero.
+    fun decode(argb: Int): Int {
+      if (argb.ushr(24) != 255) {
+        return 0
+      }
+      return entries[argb and 0xFFFFFF] ?: 0
+    }
+  }
+
   const val WIDTH: Int = 2048
   const val HEIGHT: Int = 1024
   const val FACE_SIZE: Int = 512
@@ -62,7 +63,12 @@ internal object NasaCloudProperties {
   // preserves the measured value across missing texels when divided by validity.
   internal fun writeMeasurement(row: ByteArray, offset: Int, encoded: Byte) {
     val value: Int = encoded.toInt() and 0xFF
-    row[offset] = if (value == 0) 0 else ((value - 1) * 255 / 254).toByte()
-    row[offset + 1] = if (value == 0) 0 else 255.toByte()
+    if (value == 0) {
+      row[offset] = 0
+      row[offset + 1] = 0
+      return
+    }
+    row[offset] = ((value - 1) * 255 / 254).toByte()
+    row[offset + 1] = 255.toByte()
   }
 }

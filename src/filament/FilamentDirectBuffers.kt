@@ -1,6 +1,7 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import android.content.Context
+import android.content.res.AssetFileDescriptor
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -23,13 +24,13 @@ internal object FilamentDirectBuffers {
   ): ByteBuffer {
     val declaredLength: Int = declaredAssetLength(context, assetPath)
     if (declaredLength >= 0) {
-      context.assets.open(assetPath).use { inputStream ->
-        return streamIntoDirectBuffer(inputStream, declaredLength)
+      return context.assets.open(assetPath).use asset@{ inputStream: InputStream ->
+        return@asset streamIntoDirectBuffer(inputStream, declaredLength)
       }
     }
     val bytes: ByteArray =
-      context.assets.open(assetPath).use { inputStream ->
-        return@use inputStream.readBytes()
+      context.assets.open(assetPath).use compressedAsset@{ inputStream: InputStream ->
+        return@compressedAsset inputStream.readBytes()
       }
     return directBufferOf(bytes)
   }
@@ -47,16 +48,20 @@ internal object FilamentDirectBuffers {
   private fun declaredAssetLength(
     context: Context,
     assetPath: String
-  ): Int =
-    try {
-      context.assets.openFd(assetPath).use { descriptor ->
+  ): Int {
+    return try {
+      context.assets.openFd(assetPath).use assetLength@{ descriptor: AssetFileDescriptor ->
         val length: Long = descriptor.length
-        if (length in 0..Int.MAX_VALUE.toLong()) length.toInt() else -1
+        if (length !in 0..Int.MAX_VALUE.toLong()) {
+          return@assetLength -1
+        }
+        return@assetLength length.toInt()
       }
     } catch (_: IOException) {
       // Compressed assets cannot be opened as a file descriptor.
       -1
     }
+  }
 
   private fun streamIntoDirectBuffer(
     inputStream: InputStream,

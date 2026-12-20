@@ -6,11 +6,11 @@ import com.google.android.filament.Engine
 import com.google.android.filament.MaterialInstance
 import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
-import com.phuchienngo.marblemarvelous.filament.FilamentEarthTextures.Companion.readCloudFacesBuffer
-import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
+import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.LocalDate
@@ -21,123 +21,105 @@ internal class FilamentEarthTextures private constructor(
   private val usesAstronomyTextures: Boolean,
   private val dayMap: Texture,
   private val nightMap: Texture,
-  private var cloudMaskMap: Texture,
-  private val cloudDetailMap: Texture,
-  private val surfaceSampler: TextureSampler,
-  private val cloudMaskSampler: TextureSampler,
-  private val cloudDetailSampler: TextureSampler
+  private val cloudDetailMap: Texture
 ) {
-  private var cloudPropertiesMap: Texture? = null
-  private var weatherSignature: WeatherSignature? = null
+  private val sampler: TextureSampler = createSampler()
+  private var weather: WeatherTextures? = null
 
   fun bind(materialInstance: MaterialInstance) {
-    bindStyle(materialInstance)
-    bindWeather(materialInstance, cloudMaskMap, cloudPropertiesMap)
-    materialInstance.setParameter(FilamentEarthMaterial.DAY_MAP, dayMap, surfaceSampler)
-    materialInstance.setParameter(FilamentEarthMaterial.NIGHT_MAP, nightMap, surfaceSampler)
+    materialInstance.setParameter(FilamentEarthMaterial.ASTRONOMY, usesAstronomyTextures)
+    materialInstance.setParameter(FilamentEarthMaterial.DAY_MAP, dayMap, sampler)
+    materialInstance.setParameter(FilamentEarthMaterial.NIGHT_MAP, nightMap, sampler)
+    bindWeather(materialInstance, weather)
   }
 
   fun bindCloudShell(materialInstance: MaterialInstance) {
-    bindWeather(materialInstance, cloudMaskMap, cloudPropertiesMap)
-    materialInstance.setParameter(
-      FilamentEarthMaterial.CLOUD_DETAIL_MAP,
-      cloudDetailMap,
-      cloudDetailSampler
-    )
+    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_DETAIL_MAP, cloudDetailMap, sampler)
+    bindWeather(materialInstance, weather)
   }
 
   fun destroy(engine: Engine) {
-    cloudPropertiesMap?.let { texture: Texture -> engine.destroyTexture(texture) }
+    val current: WeatherTextures? = weather
+    if (current != null) {
+      engine.destroyTexture(current.mask)
+      destroyProperties(engine, current.properties)
+    }
     engine.destroyTexture(dayMap)
     engine.destroyTexture(nightMap)
-    if (cloudMaskMap !== cloudDetailMap) {
-      engine.destroyTexture(cloudMaskMap)
-    }
     engine.destroyTexture(cloudDetailMap)
   }
 
-  /**
-   * Swaps in the latest cached NASA cloud faces. The blocking file read
-   * runs off the main thread (see [readCloudFacesBuffer]); the Filament texture
-   * is then built back on the caller's (render) thread. Returns false when no
-   * cached faces are available yet, leaving the current mask untouched.
-   */
   suspend fun reloadCloudMask(
     context: Context,
     engine: Engine,
-    surfaceMaterialInstance: MaterialInstance,
-    cloudMaterialInstance: MaterialInstance
+    surface: MaterialInstance,
+    shell: MaterialInstance
   ): Boolean {
     if (usesAstronomyTextures) {
       return false
     }
-    val cachedFaces: CachedFaces = readCloudFacesBuffer(context, weatherSignature) ?: return false
-    val previousCloudMaskMap: Texture = cloudMaskMap
-    val previousProperties: Texture? = cloudPropertiesMap
-    val newCloudMaskMap: Texture = if (cachedFaces.maskMipBuffers != null) {
-      buildCloudTexture(engine, cachedFaces.maskMipBuffers, CloudTextureLayout.COVERAGE)
-    } else {
-      previousCloudMaskMap
-    }
-    var newProperties: Texture? = null
-
+    val previous: WeatherTextures? = weather
+    val cached: CachedFaces = readCloudFacesBuffer(context, previous?.signature) ?: return false
+    val cleanup: FailureCleanupStack = FailureCleanupStack()
+    val next: WeatherTextures
     try {
-      newProperties = cachedFaces.propertyMipBuffers?.let { buffers: List<ByteBuffer> ->
-        buildCloudTexture(engine, buffers, CloudTextureLayout.PROPERTIES)
+      val mask: Texture = if (cached.maskMipBuffers != null) {
+        uploadCloudTexture(engine, cached.maskMipBuffers, CloudTextureLayout.COVERAGE, cleanup)
+      } else {
+        requireNotNull(previous).mask
       }
-      bindWeather(surfaceMaterialInstance, newCloudMaskMap, newProperties)
-      bindWeather(cloudMaterialInstance, newCloudMaskMap, newProperties)
-    } catch (throwable: Throwable) {
-      try {
-        bindWeather(surfaceMaterialInstance, previousCloudMaskMap, previousProperties)
-        bindWeather(cloudMaterialInstance, previousCloudMaskMap, previousProperties)
-      } catch (restoreFailure: Throwable) {
-        throwable.addSuppressed(restoreFailure)
+      val properties: Texture? = if (cached.propertyMipBuffers != null) {
+        uploadCloudTexture(engine, cached.propertyMipBuffers, CloudTextureLayout.PROPERTIES, cleanup)
+      } else {
+        null
       }
-      if (newCloudMaskMap !== previousCloudMaskMap) {
-        engine.destroyTexture(newCloudMaskMap)
+      next = WeatherTextures(mask, properties, cached.signature)
+      cleanup.register restoreSurface@{
+        bindWeather(surface, previous)
+        return@restoreSurface
       }
-      newProperties?.let { texture: Texture -> engine.destroyTexture(texture) }
-      throw throwable
+      bindWeather(surface, next)
+      cleanup.register restoreShell@{
+        bindWeather(shell, previous)
+        return@restoreShell
+      }
+      bindWeather(shell, next)
+      cleanup.dismiss()
+    } catch (failure: Throwable) {
+      cleanup.cleanUpFailure(failure)
+      throw failure
     }
-    cloudMaskMap = newCloudMaskMap
-    cloudPropertiesMap = newProperties
-    weatherSignature = cachedFaces.signature
 
-    if (previousCloudMaskMap !== newCloudMaskMap && previousCloudMaskMap !== cloudDetailMap) {
-      engine.destroyTexture(previousCloudMaskMap)
+    weather = next
+    if (previous != null && previous.mask !== next.mask) {
+      engine.destroyTexture(previous.mask)
     }
-    previousProperties?.let { texture: Texture -> engine.destroyTexture(texture) }
-    if (newProperties != null) {
+    destroyProperties(engine, previous?.properties)
+    if (next.properties != null) {
       Log.i(TAG, "Bound satellite cloud height and optical thickness texture")
     }
     return true
   }
 
-  private fun bindStyle(materialInstance: MaterialInstance) {
-    materialInstance.setParameter(FilamentEarthMaterial.ASTRONOMY, usesAstronomyTextures)
+  private fun destroyProperties(engine: Engine, properties: Texture?) {
+    if (properties != null) {
+      engine.destroyTexture(properties)
+    }
   }
 
-  private fun bindWeather(
-    materialInstance: MaterialInstance,
-    mask: Texture,
-    properties: Texture?
-  ) {
-    // Until a cache is uploaded the mask and detail share one bundled texture.
-    // Bind the flag with the texture so a failed swap also restores both.
-    materialInstance.setParameter(FilamentEarthMaterial.HAS_WEATHER, mask !== cloudDetailMap)
-    materialInstance.setParameter(
-      FilamentEarthMaterial.CLOUD_MASK_MAP,
-      mask,
-      cloudMaskSampler
-    )
+  private fun bindWeather(materialInstance: MaterialInstance, textures: WeatherTextures?) {
+    val properties: Texture? = textures?.properties
+    materialInstance.setParameter(FilamentEarthMaterial.HAS_WEATHER, textures != null)
+    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_MASK_MAP, textures?.mask ?: cloudDetailMap, sampler)
     materialInstance.setParameter(FilamentEarthMaterial.HAS_CLOUD_PROPERTIES, properties != null)
-    materialInstance.setParameter(
-      FilamentEarthMaterial.CLOUD_PROPERTIES_MAP,
-      properties ?: cloudDetailMap,
-      cloudMaskSampler
-    )
+    materialInstance.setParameter(FilamentEarthMaterial.CLOUD_PROPERTIES_MAP, properties ?: cloudDetailMap, sampler)
   }
+
+  private class WeatherTextures(
+    val mask: Texture,
+    val properties: Texture?,
+    val signature: WeatherSignature
+  )
 
   companion object {
     private const val TAG: String = "FilamentEarthTextures"
@@ -148,9 +130,13 @@ internal class FilamentEarthTextures private constructor(
     // Only Seasonal replaces its initial cloud texture with the NASA cache.
     fun create(context: Context, engine: Engine, style: EarthStyle): FilamentEarthTextures {
       FilamentRuntime.initialize()
-      val month: Int = Calendar.getInstance().get(Calendar.MONTH) + 1
+      val calendar: Calendar = Calendar.getInstance()
+      val month: Int = calendar.get(Calendar.MONTH) + 1
       val cleanup: FailureCleanupStack = FailureCleanupStack()
-      val astronomyFiles: Set<String> = context.assets.list("astronomy").orEmpty().toSet()
+      val astronomyFiles: Set<String> = context.assets
+        .list("astronomy")
+        .orEmpty()
+        .toSet()
       val usesAstronomyTextures: Boolean = style.usesAstronomyTextures && hasAstronomySet(astronomyFiles)
       fun load(path: String): Texture {
         val texture: Texture = loadKtxTexture(context, engine, path)
@@ -162,10 +148,18 @@ internal class FilamentEarthTextures private constructor(
       }
       try {
         val dayMap: Texture = load(
-          if (usesAstronomyTextures) "astronomy/day.ktx" else FilamentEarthAssetPaths.dayMapForMonth(month)
+          if (usesAstronomyTextures) {
+            "astronomy/day.ktx"
+          } else {
+            FilamentEarthAssetPaths.dayMapForMonth(month)
+          }
         )
         val nightMap: Texture = load(
-          if (usesAstronomyTextures) "astronomy/night.ktx" else FilamentEarthAssetPaths.NIGHT_MAP
+          if (usesAstronomyTextures) {
+            "astronomy/night.ktx"
+          } else {
+            FilamentEarthAssetPaths.NIGHT_MAP
+          }
         )
         // Use the detailed texture in all wallpapers, even before MODIS arrives.
         val cloudDetailMap: Texture = load(cloudDetailAsset(astronomyFiles))
@@ -173,11 +167,7 @@ internal class FilamentEarthTextures private constructor(
           usesAstronomyTextures = usesAstronomyTextures,
           dayMap = dayMap,
           nightMap = nightMap,
-          cloudMaskMap = cloudDetailMap,
-          cloudDetailMap = cloudDetailMap,
-          surfaceSampler = createSampler(),
-          cloudMaskSampler = createSampler(),
-          cloudDetailSampler = createSampler()
+          cloudDetailMap = cloudDetailMap
         )
         cleanup.dismiss()
         return textures
@@ -225,69 +215,78 @@ internal class FilamentEarthTextures private constructor(
     private suspend fun readCloudFacesBuffer(
       context: Context,
       previousSignature: WeatherSignature?
-    ): CachedFaces? = withContext(Dispatchers.IO) {
-      if (!NasaClouds.cacheFile(context.cacheDir).isFile) {
-        return@withContext null
-      }
-      val baseLevelBuffer: ByteBuffer =
-        ByteBuffer
-          .allocateDirect(NasaClouds.CACHE_FACE_BYTES)
-          .order(ByteOrder.nativeOrder())
-      val date: LocalDate = NasaClouds.readCache(NasaClouds.cacheFile(context.cacheDir), baseLevelBuffer)
-        ?: return@withContext null
-      baseLevelBuffer.flip()
-      val propertyFile = NasaCloudProperties.cacheFile(context.cacheDir)
-      val properties: ByteBuffer? = if (propertyFile.isFile) {
-        val buffer: ByteBuffer = ByteBuffer.allocateDirect(NasaCloudProperties.FACE_BYTES)
-        if (NasaClouds.readCache(propertyFile, buffer, expectedDate = date) == date) {
-          buffer.flip()
-          buffer
-        } else {
-          null
+    ): CachedFaces? {
+      return withContext(Dispatchers.IO) readWeather@{
+        val directory: File = context.cacheDir
+        val coverageFile: File = NasaClouds.cacheFile(directory)
+        if (!coverageFile.isFile) {
+          return@readWeather null
         }
-      } else {
-        null
-      }
-      val signature = WeatherSignature(checksumOf(baseLevelBuffer), properties?.let(::checksumOf))
-      if (signature == previousSignature) {
-        return@withContext null
-      }
-      return@withContext CachedFaces(
-        maskMipBuffers = if (signature.coverage != previousSignature?.coverage) {
-          createCloudMipBuffers(baseLevelBuffer, CloudTextureLayout.COVERAGE)
-        } else {
+        val coverage: ByteBuffer = allocateBuffer(NasaClouds.CACHE_FACE_BYTES)
+        val date: LocalDate = NasaClouds.readCache(coverageFile, coverage, expectedDate = null)
+          ?: return@readWeather null
+        coverage.flip()
+
+        val properties: ByteBuffer? = readProperties(directory, date)
+        val propertiesChecksum: Long? = if (properties == null) {
           null
-        },
-        propertyMipBuffers = properties?.let { buffer: ByteBuffer ->
-          createCloudMipBuffers(buffer, CloudTextureLayout.PROPERTIES)
-        },
-        signature = signature
-      )
+        } else {
+          checksumOf(properties)
+        }
+        val signature: WeatherSignature = WeatherSignature(checksumOf(coverage), propertiesChecksum)
+        if (signature == previousSignature) {
+          return@readWeather null
+        }
+        return@readWeather CachedFaces(
+          maskMipBuffers = if (signature.coverage == previousSignature?.coverage) {
+            null
+          } else {
+            createCloudMipBuffers(coverage, CloudTextureLayout.COVERAGE)
+          },
+          propertyMipBuffers = if (properties == null) {
+            null
+          } else {
+            createCloudMipBuffers(properties, CloudTextureLayout.PROPERTIES)
+          },
+          signature = signature
+        )
+      }
     }
 
-    /** Filament resource creation — must run on the engine (render) thread. */
-    private fun buildCloudTexture(
+    private fun readProperties(directory: File, date: LocalDate): ByteBuffer? {
+      val file: File = NasaCloudProperties.cacheFile(directory)
+      if (!file.isFile) {
+        return null
+      }
+      val buffer: ByteBuffer = allocateBuffer(NasaCloudProperties.FACE_BYTES)
+      if (NasaClouds.readCache(file, buffer, expectedDate = date) == null) {
+        return null
+      }
+      buffer.flip()
+      return buffer
+    }
+
+    private fun uploadCloudTexture(
       engine: Engine,
       mipBuffers: List<ByteBuffer>,
-      layout: CloudTextureLayout
+      layout: CloudTextureLayout,
+      cleanup: FailureCleanupStack
     ): Texture {
-      val texture: Texture =
-        Texture
-          .Builder()
-          .sampler(CLOUD_MASK_TEXTURE_TARGET)
-          .usage(Texture.Usage.UPLOADABLE or Texture.Usage.SAMPLEABLE)
-          .format(layout.internalFormat)
-          .width(layout.faceSize)
-          .height(layout.faceSize)
-          .levels(mipBuffers.size)
-          .build(engine)
-      try {
-        for (level: Int in mipBuffers.indices) {
-          texture.setCubemapImage(engine, level, layout, mipBuffers[level])
-        }
-      } catch (failure: Throwable) {
+      val texture: Texture = Texture
+        .Builder()
+        .sampler(CLOUD_MASK_TEXTURE_TARGET)
+        .usage(Texture.Usage.UPLOADABLE or Texture.Usage.SAMPLEABLE)
+        .format(layout.internalFormat)
+        .width(layout.faceSize)
+        .height(layout.faceSize)
+        .levels(mipBuffers.size)
+        .build(engine)
+      cleanup.register release@{
         engine.destroyTexture(texture)
-        throw failure
+        return@release
+      }
+      for (level: Int in mipBuffers.indices) {
+        setCubemapImage(texture, engine, level, layout, mipBuffers[level])
       }
       return texture
     }
@@ -310,7 +309,7 @@ internal class FilamentEarthTextures private constructor(
       baseLevelBuffer: ByteBuffer,
       layout: CloudTextureLayout
     ): List<ByteBuffer> {
-      val mipBuffers = ArrayList<ByteBuffer>(mipLevelCount(layout.faceSize))
+      val mipBuffers: MutableList<ByteBuffer> = ArrayList(mipLevelCount(layout.faceSize))
       mipBuffers.add(baseLevelBuffer)
       var sourceBuffer: ByteBuffer = baseLevelBuffer
       var sourceFaceSize: Int = layout.faceSize
@@ -323,7 +322,7 @@ internal class FilamentEarthTextures private constructor(
       return mipBuffers
     }
 
-    private fun downsampleCloudFaces(
+    internal fun downsampleCloudFaces(
       sourceBuffer: ByteBuffer,
       sourceFaceSize: Int,
       channels: Int
@@ -331,24 +330,21 @@ internal class FilamentEarthTextures private constructor(
       val targetFaceSize: Int = sourceFaceSize / 2
       val rowBytes: Int = sourceFaceSize * channels
       val sourceFaceBytes: Int = rowBytes * sourceFaceSize
-      val targetBuffer: ByteBuffer =
-        ByteBuffer
-          .allocateDirect(NasaClouds.FACE_COUNT * targetFaceSize * targetFaceSize * channels)
-          .order(ByteOrder.nativeOrder())
+      val samplesPerRow: Int = targetFaceSize * channels
+      val targetBuffer: ByteBuffer = allocateBuffer(NasaClouds.FACE_COUNT * targetFaceSize * samplesPerRow)
       for (faceIndex: Int in 0 until NasaClouds.FACE_COUNT) {
         val faceOffset: Int = faceIndex * sourceFaceBytes
         for (targetY: Int in 0 until targetFaceSize) {
           val sourceRowOffset: Int = faceOffset + targetY * 2 * rowBytes
-          for (targetX: Int in 0 until targetFaceSize) {
-            for (channel: Int in 0 until channels) {
-              val offset: Int = sourceRowOffset + targetX * 2 * channels + channel
-              val sum: Int =
-                (sourceBuffer.get(offset).toInt() and UNSIGNED_BYTE_MASK) +
-                  (sourceBuffer.get(offset + channels).toInt() and UNSIGNED_BYTE_MASK) +
-                  (sourceBuffer.get(offset + rowBytes).toInt() and UNSIGNED_BYTE_MASK) +
-                  (sourceBuffer.get(offset + rowBytes + channels).toInt() and UNSIGNED_BYTE_MASK)
-              targetBuffer.put(((sum + MIP_AVERAGE_ROUNDING) / MIP_SAMPLE_COUNT).toByte())
-            }
+          for (sample: Int in 0 until samplesPerRow) {
+            // Double the pixel coordinate and keep the channel within that pixel.
+            val offset: Int = sourceRowOffset + 2 * sample - sample % channels
+            val sum: Int =
+              (sourceBuffer.get(offset).toInt() and UNSIGNED_BYTE_MASK) +
+                (sourceBuffer.get(offset + channels).toInt() and UNSIGNED_BYTE_MASK) +
+                (sourceBuffer.get(offset + rowBytes).toInt() and UNSIGNED_BYTE_MASK) +
+                (sourceBuffer.get(offset + rowBytes + channels).toInt() and UNSIGNED_BYTE_MASK)
+            targetBuffer.put(((sum + MIP_AVERAGE_ROUNDING) / MIP_SAMPLE_COUNT).toByte())
           }
         }
       }
@@ -356,14 +352,20 @@ internal class FilamentEarthTextures private constructor(
       return targetBuffer
     }
 
+    private fun allocateBuffer(size: Int): ByteBuffer =
+      ByteBuffer
+        .allocateDirect(size)
+        .order(ByteOrder.nativeOrder())
+
     @Suppress("DEPRECATION")
-    private fun Texture.setCubemapImage(
+    private fun setCubemapImage(
+      texture: Texture,
       engine: Engine,
       level: Int,
       layout: CloudTextureLayout,
       uploadBuffer: ByteBuffer
     ) {
-      val descriptor =
+      val descriptor: Texture.PixelBufferDescriptor =
         Texture.PixelBufferDescriptor(
           uploadBuffer,
           layout.format,
@@ -379,7 +381,7 @@ internal class FilamentEarthTextures private constructor(
         IntArray(NasaClouds.FACE_COUNT) { faceIndex: Int ->
           return@IntArray faceIndex * faceBytes
         }
-      setImage(engine, level, descriptor, faceOffsets)
+      texture.setImage(engine, level, descriptor, faceOffsets)
     }
 
     private class CachedFaces(

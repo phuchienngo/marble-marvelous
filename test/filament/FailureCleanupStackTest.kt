@@ -8,16 +8,14 @@ class FailureCleanupStackTest {
   @Test
   fun cleanUpFailureRunsActionsInReverseRegistrationOrder() {
     val cleanedResources: MutableList<String> = mutableListOf()
-    val stack = FailureCleanupStack()
+    val stack: FailureCleanupStack = FailureCleanupStack()
 
-    stack.register {
-      cleanedResources.add("engine")
-    }
-    stack.register {
-      cleanedResources.add("swap-chain")
-    }
-    stack.register {
-      cleanedResources.add("renderer")
+    for (resource: String in listOf("engine", "swap-chain", "renderer")) {
+      val owned: String = stack.own(resource) release@{ name: String ->
+        cleanedResources.add(name)
+        return@release
+      }
+      assertEquals(resource, owned)
     }
 
     stack.cleanUpFailure(RuntimeException("init failed"))
@@ -27,13 +25,11 @@ class FailureCleanupStackTest {
 
   @Test
   fun cleanUpFailureAddsCleanupErrorsAsSuppressedFailures() {
-    val initFailure = RuntimeException("init failed")
-    val cleanupFailure = RuntimeException("cleanup failed")
-    val stack = FailureCleanupStack()
+    val initFailure: RuntimeException = RuntimeException("init failed")
+    val cleanupFailure: RuntimeException = RuntimeException("cleanup failed")
+    val stack: FailureCleanupStack = FailureCleanupStack()
 
-    stack.register {
-      throw cleanupFailure
-    }
+    stack.own(cleanupFailure, ::throwCleanupFailure)
 
     stack.cleanUpFailure(initFailure)
 
@@ -43,14 +39,18 @@ class FailureCleanupStackTest {
   @Test
   fun dismissSkipsRegisteredCleanupActions() {
     var cleanupCount = 0
-    val stack = FailureCleanupStack()
+    val stack: FailureCleanupStack = FailureCleanupStack()
 
-    stack.register {
+    stack.register cleanup@{
       cleanupCount += 1
+      return@cleanup
     }
     stack.dismiss()
     stack.cleanUpFailure(RuntimeException("init failed"))
 
     assertEquals(0, cleanupCount)
+  }
+  private fun throwCleanupFailure(failure: RuntimeException) {
+    throw failure
   }
 }

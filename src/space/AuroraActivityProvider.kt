@@ -3,6 +3,7 @@ package com.phuchienngo.marblemarvelous.space
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedReader
 import java.net.URI
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,17 +18,19 @@ internal class AuroraActivityProvider
 @Inject
 constructor() {
   suspend fun currentActivity(): Float? =
-    withContext(Dispatchers.IO) {
+    withContext(Dispatchers.IO) fetch@{
       var connection: HttpsURLConnection? = null
-      try {
+      return@fetch try {
         connection = URI(KP_INDEX_URL).toURL().openConnection() as HttpsURLConnection
         connection.connectTimeout = HTTP_TIMEOUT_MILLIS
         connection.readTimeout = HTTP_TIMEOUT_MILLIS
         connection.requestMethod = HTTP_GET_METHOD
         if (connection.responseCode !in SUCCESS_STATUS_RANGE) {
-          return@withContext null
+          return@fetch null
         }
-        val json: String = connection.inputStream.bufferedReader().use { reader -> reader.readText() }
+        val json: String = connection.inputStream.bufferedReader().use indexResponse@{ reader: BufferedReader ->
+          return@indexResponse reader.readText()
+        }
         parseActivity(json)
       } catch (e: Exception) {
         Log.e(TAG, "Failed to fetch planetary Kp index", e)
@@ -76,8 +79,8 @@ constructor() {
       return values
     }
 
-    private val ARRAY_ROW_PATTERN = Regex("\\[([^\\[\\]]*)]")
-    private val OBJECT_KP_PATTERN = Regex("\\\"Kp\\\"\\s*:\\s*\\\"?(-?\\d+(?:\\.\\d+)?)\\\"?", RegexOption.IGNORE_CASE)
+    private val ARRAY_ROW_PATTERN: Regex = Regex("\\[([^\\[\\]]*)]")
+    private val OBJECT_KP_PATTERN: Regex = Regex("\\\"Kp\\\"\\s*:\\s*\\\"?(-?\\d+(?:\\.\\d+)?)\\\"?", RegexOption.IGNORE_CASE)
     private const val TAG: String = "AuroraActivity"
     private const val KP_INDEX_URL: String =
       "https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json"

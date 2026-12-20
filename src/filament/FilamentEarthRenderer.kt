@@ -15,6 +15,7 @@ import com.google.android.filament.Renderer
 import com.google.android.filament.Scene
 import com.google.android.filament.Skybox
 import com.google.android.filament.SwapChain
+import com.google.android.filament.TransformManager
 import com.google.android.filament.VertexBuffer
 import com.google.android.filament.View
 import com.google.android.filament.Viewport
@@ -24,14 +25,15 @@ import com.phuchienngo.marblemarvelous.location.UserLocationEarth
 import com.phuchienngo.marblemarvelous.math.Vec3
 import com.phuchienngo.marblemarvelous.utils.DateUtils
 import com.phuchienngo.marblemarvelous.utils.FrustumUtils
+import java.io.InputStream
 import java.nio.ByteBuffer
+import java.time.Instant
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.ShortBuffer
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
-import java.time.Instant
 
 internal class FilamentEarthRenderer(
   context: Context,
@@ -63,7 +65,7 @@ internal class FilamentEarthRenderer(
   private var cameraAspectRatio: Float = 1.0f
   private var cameraVerticalFovDegrees: Float = CAMERA_FOV_DEGREES
   private var cameraNeedsUpdate: Boolean = true
-  private val motionClock = FilamentEarthMotionClock()
+  private val motionClock: FilamentEarthMotionClock = FilamentEarthMotionClock()
   private var lastDateSampleMillis: Long = 0L
   private var cachedUtcDayRatio: Float = 0.0f
   private val earthTransform: FloatArray =
@@ -82,178 +84,83 @@ internal class FilamentEarthRenderer(
     )
 
   init {
-    val cleanupStack = FailureCleanupStack()
+    val cleanupStack: FailureCleanupStack = FailureCleanupStack()
     try {
       FilamentRuntime.initialize()
       entityManager = EntityManager.get()
       engine = Engine.create(Engine.Backend.VULKAN)
-      cleanupStack.register {
-        engine.destroy()
-      }
+      cleanupStack.register(engine::destroy)
       Log.i(TAG, "Filament backend: ${engine.backend}")
 
-      renderer = engine.createRenderer()
-      cleanupStack.register {
-        engine.destroyRenderer(renderer)
-      }
-      renderer.clearOptions = Renderer.ClearOptions().apply {
-        clear = true
-        discard = true
-        clearColor = doubleArrayOf(0.0, 0.0, 0.0, 1.0)
-      }
+      renderer = cleanupStack.own(engine.createRenderer(), engine::destroyRenderer)
+      val clearOptions: Renderer.ClearOptions = Renderer.ClearOptions()
+      clearOptions.clear = true
+      clearOptions.discard = true
+      clearOptions.clearColor = doubleArrayOf(0.0, 0.0, 0.0, 1.0)
+      renderer.clearOptions = clearOptions
 
-      scene = engine.createScene()
-      cleanupStack.register {
-        engine.destroyScene(scene)
-      }
-      view = engine.createView()
-      cleanupStack.register {
-        engine.destroyView(view)
-      }
+      scene = cleanupStack.own(engine.createScene(), engine::destroyScene)
+      view = cleanupStack.own(engine.createView(), engine::destroyView)
       view.scene = scene
       view.antiAliasing = View.AntiAliasing.NONE
       view.isPostProcessingEnabled = false
 
-      skybox =
+      skybox = cleanupStack.own(
         Skybox
           .Builder()
           .color(0.0f, 0.0f, 0.012f, 1.0f)
-          .build(engine)
-      cleanupStack.register {
-        engine.destroySkybox(skybox)
-      }
+          .build(engine),
+        engine::destroySkybox
+      )
       scene.skybox = skybox
 
-      cameraEntity = entityManager.create()
-      cleanupStack.register {
-        entityManager.destroy(cameraEntity)
-      }
+      cameraEntity = cleanupStack.own(entityManager.create(), entityManager::destroy)
       camera = engine.createCamera(cameraEntity)
-      cleanupStack.register {
+      cleanupStack.register releaseCamera@{
         engine.destroyCameraComponent(cameraEntity)
+        return@releaseCamera
       }
       view.camera = camera
 
       val mesh: FilamentEarthMeshData =
-        context.assets.open(EARTH_MODEL_ASSET).use { input ->
-          FilamentG3dbEarthMesh.load(input)
+        context.assets.open(EARTH_MODEL_ASSET).use meshAsset@{ input: InputStream ->
+          return@meshAsset FilamentG3dbEarthMesh.load(input)
         }
       earthMeshRadius = mesh.boundingHalfExtent
-      vertexBuffer = createVertexBuffer(mesh)
-      cleanupStack.register {
-        engine.destroyVertexBuffer(vertexBuffer)
-      }
-      indexBuffer = createIndexBuffer(mesh)
-      cleanupStack.register {
-        engine.destroyIndexBuffer(indexBuffer)
-      }
-      material = FilamentEarthMaterial.create(context, engine)
-      cleanupStack.register {
-        engine.destroyMaterial(material)
-      }
-      materialInstance = material.createInstance()
-      cleanupStack.register {
-        engine.destroyMaterialInstance(materialInstance)
-      }
-      cloudMaterial = FilamentEarthMaterial.createCloudShell(context, engine)
-      cleanupStack.register {
-        engine.destroyMaterial(cloudMaterial)
-      }
-      cloudMaterialInstance = cloudMaterial.createInstance()
-      cleanupStack.register {
-        engine.destroyMaterialInstance(cloudMaterialInstance)
-      }
+      vertexBuffer = cleanupStack.own(createVertexBuffer(mesh), engine::destroyVertexBuffer)
+      indexBuffer = cleanupStack.own(createIndexBuffer(mesh), engine::destroyIndexBuffer)
+      material = cleanupStack.own(FilamentEarthMaterial.create(context, engine), engine::destroyMaterial)
+      materialInstance = cleanupStack.own(material.createInstance(), engine::destroyMaterialInstance)
+      cloudMaterial = cleanupStack.own(FilamentEarthMaterial.createCloudShell(context, engine), engine::destroyMaterial)
+      cloudMaterialInstance = cleanupStack.own(cloudMaterial.createInstance(), engine::destroyMaterialInstance)
       earthTextures = FilamentEarthTextures.create(context, engine, style)
-      cleanupStack.register {
+      cleanupStack.register releaseEarthTextures@{
         earthTextures.destroy(engine)
+        return@releaseEarthTextures
       }
       earthTextures.bind(materialInstance)
       earthTextures.bindCloudShell(cloudMaterialInstance)
       materialInstance.setParameter(FilamentEarthMaterial.AURORA_ACTIVITY, DEFAULT_AURORA_ACTIVITY)
 
-      earthEntity = entityManager.create()
-      cleanupStack.register {
-        entityManager.destroy(earthEntity)
-      }
-      RenderableManager
-        .Builder(RENDERABLE_COUNT)
-        .geometry(
-          PRIMITIVE_INDEX,
-          RenderableManager.PrimitiveType.TRIANGLES,
-          vertexBuffer,
-          indexBuffer,
-          0,
-          mesh.indexCount
-        )
-        .material(PRIMITIVE_INDEX, materialInstance)
-        .boundingBox(
-          Box(
-            0.0f,
-            0.0f,
-            0.0f,
-            mesh.boundingHalfExtent,
-            mesh.boundingHalfExtent,
-            mesh.boundingHalfExtent
-          )
-        )
-        .culling(true)
-        .castShadows(false)
-        .receiveShadows(false)
-        .build(engine, earthEntity)
-      cleanupStack.register {
-        engine.destroyEntity(earthEntity)
-      }
-      scene.addEntity(earthEntity)
-      cleanupStack.register {
-        scene.removeEntity(earthEntity)
-      }
-
-      cloudEntity = entityManager.create()
-      cleanupStack.register {
-        entityManager.destroy(cloudEntity)
-      }
-      RenderableManager
-        .Builder(RENDERABLE_COUNT)
-        .geometry(
-          PRIMITIVE_INDEX,
-          RenderableManager.PrimitiveType.TRIANGLES,
-          vertexBuffer,
-          indexBuffer,
-          0,
-          mesh.indexCount
-        )
-        .material(PRIMITIVE_INDEX, cloudMaterialInstance)
-        .boundingBox(
-          Box(
-            0.0f,
-            0.0f,
-            0.0f,
-            mesh.boundingHalfExtent * CLOUD_SHELL_BOUND_SCALE,
-            mesh.boundingHalfExtent * CLOUD_SHELL_BOUND_SCALE,
-            mesh.boundingHalfExtent * CLOUD_SHELL_BOUND_SCALE
-          )
-        )
-        .culling(true)
-        .castShadows(false)
-        .receiveShadows(false)
-        .build(engine, cloudEntity)
-      cleanupStack.register {
-        engine.destroyEntity(cloudEntity)
-      }
-      val transformManager = engine.transformManager
+      earthEntity = addSphere(mesh.indexCount, materialInstance, earthMeshRadius, cleanupStack)
+      cloudEntity = addSphere(
+        mesh.indexCount,
+        cloudMaterialInstance,
+        earthMeshRadius * CLOUD_SHELL_BOUND_SCALE,
+        cleanupStack
+      )
+      val transformManager: TransformManager = engine.transformManager
       transformManager.setTransform(transformManager.getInstance(cloudEntity), cloudTransform)
-      scene.addEntity(cloudEntity)
-      cleanupStack.register {
-        scene.removeEntity(cloudEntity)
-      }
 
       stars = FilamentStars.create(context, engine, entityManager)
-      cleanupStack.register {
+      cleanupStack.register releaseStars@{
         stars.destroy(engine, entityManager)
+        return@releaseStars
       }
       scene.addEntity(stars.entity)
-      cleanupStack.register {
+      cleanupStack.register removeStars@{
         scene.removeEntity(stars.entity)
+        return@removeStars
       }
       cleanupStack.dismiss()
     } catch (throwable: Throwable) {
@@ -348,8 +255,8 @@ internal class FilamentEarthRenderer(
     earthTextures.reloadCloudMask(
       context = context,
       engine = engine,
-      surfaceMaterialInstance = materialInstance,
-      cloudMaterialInstance = cloudMaterialInstance
+      surface = materialInstance,
+      shell = cloudMaterialInstance
     )
 
   fun destroy() {
@@ -376,6 +283,29 @@ internal class FilamentEarthRenderer(
     engine.destroyScene(scene)
     engine.destroyRenderer(renderer)
     engine.destroy()
+  }
+
+  // The Filament builder is Java and cannot accept named arguments.
+  @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
+  private fun addSphere(
+    indexCount: Int,
+    materialInstance: MaterialInstance,
+    radius: Float,
+    cleanup: FailureCleanupStack
+  ): Int {
+    val entity: Int = cleanup.own(entityManager.create(), entityManager::destroy)
+    RenderableManager
+      .Builder(RENDERABLE_COUNT)
+      .geometry(PRIMITIVE_INDEX, RenderableManager.PrimitiveType.TRIANGLES, vertexBuffer, indexBuffer, 0, indexCount)
+      .material(PRIMITIVE_INDEX, materialInstance)
+      .boundingBox(Box(0.0f, 0.0f, 0.0f, radius, radius, radius))
+      .culling(true)
+      .castShadows(false)
+      .receiveShadows(false)
+      .build(engine, entity)
+    cleanup.own(entity, engine::destroyEntity)
+    scene.addEntity(entity)
+    return cleanup.own(entity, scene::removeEntity)
   }
 
   private fun createVertexBuffer(mesh: FilamentEarthMeshData): VertexBuffer {
@@ -437,7 +367,7 @@ internal class FilamentEarthRenderer(
     cloudTransform[2] = -sine * CLOUD_SHELL_SCALE
     cloudTransform[8] = sine * CLOUD_SHELL_SCALE
     cloudTransform[10] = cosine * CLOUD_SHELL_SCALE
-    val transformManager = engine.transformManager
+    val transformManager: TransformManager = engine.transformManager
     val earthTransformInstance: Int = transformManager.getInstance(earthEntity)
     if (earthTransformInstance != NO_TRANSFORM_INSTANCE) {
       transformManager.setTransform(earthTransformInstance, earthTransform)
