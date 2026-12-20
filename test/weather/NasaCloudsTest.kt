@@ -11,6 +11,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.util.BitSet
+import java.util.Base64
 import java.util.zip.GZIPOutputStream
 
 class NasaCloudsTest {
@@ -141,12 +143,39 @@ class NasaCloudsTest {
     val nasaPixels: IntArray =
       intArrayOf(FULL_CLOUD_COLOR, MEDIUM_CLOUD_COLOR, TRANSPARENT_NO_DATA)
 
-    val newlyCovered: Int = NasaClouds.mergeCloudRow(encodedClouds, nasaPixels, rowOffset = 0)
+    val observations: BitSet = BitSet(3)
+    NasaClouds.mergeCloudRow(encodedClouds, nasaPixels, rowOffset = 0, observations = observations)
 
-    assertEquals(1, newlyCovered)
+    assertEquals(1, observations.cardinality())
     assertEquals(FULL_CLOUD_ENCODED, encodedClouds[0])
     assertEquals(EXISTING_CLOUD_ENCODED, encodedClouds[1])
     assertEquals(NO_DATA_ENCODED, encodedClouds[2])
+  }
+
+  @Test
+  fun discardsAnIncompleteObservationBeforeTryingTheNextImage() {
+    val cloud: ByteArray = byteArrayOf(0, EXISTING_CLOUD_ENCODED, 0)
+    val observations: BitSet = BitSet(cloud.size)
+    assertFalse(NasaClouds.mergeCloudImage(cloud, observations) incomplete@{ _: () -> Unit ->
+      NasaClouds.mergeCloudRow(cloud, intArrayOf(FULL_CLOUD_COLOR), 0, observations)
+      return@incomplete false
+    })
+    assertEquals(listOf(NO_DATA_ENCODED, EXISTING_CLOUD_ENCODED, NO_DATA_ENCODED), cloud.toList())
+    assertTrue(observations.isEmpty)
+  }
+
+  @Test
+  fun streamsOpaqueSamplesAndNormalizesTransparentPixels() {
+    val file: File = File(createCacheDirectory(), "rgba.png")
+    file.writeBytes(Base64.getDecoder().decode(
+      "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAGklEQVR4nGP4z8D6n52Dk4EhjaH8P8Mdhv8ALuQF0yRT5N8AAAAASUVORK5CYII="
+    ))
+    val pixels: MutableList<Int> = mutableListOf()
+    assertTrue(NasaCloudImageRows.readRgbaPng(file, 2, 2) scanline@{ _: Int, row: IntArray ->
+      pixels.addAll(row.toList())
+      return@scanline
+    })
+    assertEquals(listOf(FULL_CLOUD_COLOR, 0, LOW_CLOUD_COLOR, 0xFF00DC00.toInt()), pixels)
   }
 
   @Test

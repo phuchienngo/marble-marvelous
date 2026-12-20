@@ -1,8 +1,6 @@
 package com.phuchienngo.marblemarvelous.weather
 
 import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,11 +25,13 @@ import java.nio.channels.Channels
 import java.nio.channels.ReadableByteChannel
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.BitSet
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.HttpsURLConnection
+import kotlin.coroutines.CoroutineContext
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.floor
@@ -108,39 +108,41 @@ constructor() {
   ): ByteArray? {
     val width: Int = NasaCloudProperties.WIDTH
     val height: Int = NasaCloudProperties.HEIGHT
-    val bitmap: Bitmap = downloadCloudImage(date, property.layer, width, height) ?: return null
-    try {
-      val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(
-        context.assets
-          .open(property.paletteAsset)
-          .bufferedReader()
-          .use palette@{ reader: BufferedReader ->
-            return@palette reader.readLines()
-          }
-      )
-      val result: ByteArray = ByteArray(width * height)
-      val pixels: IntArray = IntArray(width)
-      var measurements = 0
-      for (y: Int in 0 until height) {
-        currentCoroutineContext().ensureActive()
-        bitmap.getPixels(pixels, 0, width, 0, y, width, 1)
-        for (x: Int in pixels.indices) {
-          val encoded: Int = palette.decode(pixels[x])
-          result[y * width + x] = encoded.toByte()
-          measurements += encoded.sign
+    val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(
+      context.assets
+        .open(property.paletteAsset)
+        .bufferedReader()
+        .use palette@{ reader: BufferedReader ->
+          return@palette reader.readLines()
         }
+    )
+    val result: ByteArray = ByteArray(width * height)
+    val scope: CoroutineContext = currentCoroutineContext()
+    val success: Boolean = downloadCloudImage(context, date, property.layer, width, height) decode@{ file: File ->
+      return@decode NasaCloudImageRows.read(file, width, height, null) row@{ y: Int, pixels: IntArray ->
+        scope.ensureActive()
+        for (x: Int in pixels.indices) {
+          result[y * width + x] = palette.decode(pixels[x]).toByte()
+        }
+        return@row
       }
-      Log.i(TAG, "Decoded ${property.layer} for $date ($measurements pixels)")
-      if (measurements == 0) {
-        return null
-      }
-      return result
-    } finally {
-      bitmap.recycle()
+    }
+    if (!success) {
+      return null
+    }
+    val measurements: Int = result.count measured@{ value: Byte ->
+      return@measured value.toInt() != 0
+    }
+    Log.i(TAG, "Decoded ${property.layer} for $date ($measurements pixels)")
+    return if (measurements == 0) {
+      null
+    } else {
+      result
     }
   }
 
   private suspend fun generateCubeFacesOnce(context: Context): Boolean {
+    File(context.cacheDir, TEMP_IMAGE_NAME).delete()
     val observationDate: LocalDate = latestCompleteDate(LocalDate.now(ZoneOffset.UTC))
     if (isCacheCurrent(context.cacheDir, observationDate)) {
       compressRawCache(cacheFile(context.cacheDir), observationDate, CACHE_FACE_BYTES)
@@ -148,18 +150,28 @@ constructor() {
       return false
     }
     val encodedClouds: ByteArray = ByteArray(SOURCE_PIXEL_COUNT)
+    val observations: BitSet = BitSet(SOURCE_PIXEL_COUNT)
     var coveredPixels = 0
 
     dates@ for (daysAgo: Long in 0L..MAX_LOOKBACK_DAYS) {
       val date: LocalDate = observationDate.minusDays(daysAgo)
       for (layer: String in CLOUD_LAYERS) {
         currentCoroutineContext().ensureActive()
-        val bitmap: Bitmap = downloadCloudImage(date, layer, SOURCE_WIDTH, SOURCE_HEIGHT) ?: continue
-        try {
-          coveredPixels += mergeCloudBitmap(encodedClouds, bitmap)
-        } finally {
-          bitmap.recycle()
+        val scope: CoroutineContext = currentCoroutineContext()
+        observations.clear()
+        val success: Boolean = downloadCloudImage(context, date, layer, SOURCE_WIDTH, SOURCE_HEIGHT) decode@{ file: File ->
+          return@decode mergeCloudImage(encodedClouds, observations) image@{ rollback: () -> Unit ->
+            return@image NasaCloudImageRows.read(file, SOURCE_WIDTH, SOURCE_HEIGHT, rollback) row@{ y: Int, pixels: IntArray ->
+              scope.ensureActive()
+              mergeCloudRow(encodedClouds, pixels, y * SOURCE_WIDTH, observations)
+              return@row
+            }
+          }
         }
+        if (!success) {
+          continue
+        }
+        coveredPixels += observations.cardinality()
         Log.i(TAG, "Merged $layer for $date (${coveragePercent(coveredPixels)}% coverage)")
         if (hasCoverage(coveredPixels, TARGET_COVERAGE_PERMILLE)) {
           break@dates
@@ -190,37 +202,42 @@ constructor() {
   }
 
   private suspend fun downloadCloudImage(
+    context: Context,
     date: LocalDate,
     layer: String,
     width: Int,
-    height: Int
-  ): Bitmap? {
+    height: Int,
+    decode: (File) -> Boolean
+  ): Boolean {
     val uri: URI = cloudImageUri(date, layer, width, height)
-    for (attempt: Int in 0 until DOWNLOAD_ATTEMPTS) {
-      val result: CloudImageAttempt = downloadCloudImageOnce(uri, date, layer, attempt, width, height)
-      if (result.bitmap != null) {
-        return result.bitmap
+    val temporary: File = File(context.cacheDir, TEMP_IMAGE_NAME)
+    try {
+      for (attempt: Int in 0 until DOWNLOAD_ATTEMPTS) {
+        if (attempt > 0) {
+          delay(DOWNLOAD_RETRY_DELAY)
+        }
+        when (downloadCloudImageOnce(uri, date, layer, attempt, temporary, decode)) {
+          CloudImageAttempt.COMPLETE -> return true
+          CloudImageAttempt.REJECTED -> return false
+          CloudImageAttempt.RETRY -> continue
+        }
       }
-      if (!result.shouldRetry) {
-        return null
-      }
-      if (attempt + 1 < DOWNLOAD_ATTEMPTS) {
-        delay(DOWNLOAD_RETRY_DELAY)
-      }
+      return false
+    } finally {
+      temporary.delete()
     }
-    return null
   }
 
-  private fun downloadCloudImageOnce(
+  private suspend fun downloadCloudImageOnce(
     uri: URI,
     date: LocalDate,
     layer: String,
     attempt: Int,
-    width: Int,
-    height: Int
+    destination: File,
+    decode: (File) -> Boolean
   ): CloudImageAttempt {
     var connection: HttpsURLConnection? = null
-    return try {
+    try {
       connection = uri.toURL().openConnection() as HttpsURLConnection
       connection.connectTimeout = HTTP_TIMEOUT_MILLIS
       connection.readTimeout = HTTP_TIMEOUT_MILLIS
@@ -228,43 +245,45 @@ constructor() {
       val statusCode: Int = connection.responseCode
       if (statusCode !in SUCCESS_STATUS_RANGE) {
         Log.w(TAG, "$layer for $date -> HTTP $statusCode (attempt ${attempt + 1})")
-        return CloudImageAttempt(bitmap = null, shouldRetry = isRetriableStatusCode(statusCode))
-      }
-      val options: BitmapFactory.Options = BitmapFactory.Options()
-      options.inPreferredConfig = Bitmap.Config.ARGB_8888
-      val bitmap: Bitmap? =
-        connection.inputStream.use decodeImage@{ inputStream: InputStream ->
-          return@decodeImage BitmapFactory.decodeStream(inputStream, null, options)
+        return if (isRetriableStatusCode(statusCode)) {
+          CloudImageAttempt.RETRY
+        } else {
+          CloudImageAttempt.REJECTED
         }
-      if (bitmap == null) {
-        Log.w(TAG, "NASA returned a non-image response for $layer on $date")
-        return CloudImageAttempt(bitmap = null, shouldRetry = false)
       }
-      if (bitmap.width != width || bitmap.height != height) {
-        Log.w(TAG, "NASA image has unexpected size ${bitmap.width}x${bitmap.height}")
-        bitmap.recycle()
-        return CloudImageAttempt(bitmap = null, shouldRetry = false)
+      connection.inputStream.use download@{ input: InputStream ->
+        destination.outputStream().use store@{ output: OutputStream ->
+          val chunk: ByteArray = ByteArray(CACHE_COPY_BUFFER_BYTES)
+          var total: Long = 0
+          while (true) {
+            currentCoroutineContext().ensureActive()
+            val read: Int = input.read(chunk)
+            if (read < 0) {
+              break
+            }
+            total += read
+            if (total > MAX_CLOUD_DOWNLOAD_BYTES) {
+              throw IOException("NASA image exceeds the maximum download size")
+            }
+            output.write(chunk, 0, read)
+          }
+          return@store
+        }
+        return@download
       }
-      CloudImageAttempt(bitmap = bitmap, shouldRetry = false)
+      if (!decode(destination)) {
+        Log.w(TAG, "NASA returned an invalid image for $layer on $date")
+        return CloudImageAttempt.REJECTED
+      }
+      return CloudImageAttempt.COMPLETE
+    } catch (cancelled: CancellationException) {
+      throw cancelled
     } catch (e: Exception) {
       Log.e(TAG, "Failed downloading $layer for $date (attempt ${attempt + 1})", e)
-      CloudImageAttempt(bitmap = null, shouldRetry = true)
+      return CloudImageAttempt.RETRY
     } finally {
       connection?.disconnect()
     }
-  }
-
-  private fun mergeCloudBitmap(
-    encodedClouds: ByteArray,
-    bitmap: Bitmap
-  ): Int {
-    val rowPixels: IntArray = IntArray(SOURCE_WIDTH)
-    var newlyCovered = 0
-    for (row: Int in 0 until SOURCE_HEIGHT) {
-      bitmap.getPixels(rowPixels, 0, SOURCE_WIDTH, 0, row, SOURCE_WIDTH, 1)
-      newlyCovered += mergeCloudRow(encodedClouds, rowPixels, row * SOURCE_WIDTH)
-    }
-    return newlyCovered
   }
 
   private suspend fun writeCache(
@@ -430,10 +449,11 @@ constructor() {
     ): Double = COVERAGE_BY_OBSERVATION[encodedClouds[y * width + x].toInt()].toDouble()
   }
 
-  private class CloudImageAttempt(
-    val bitmap: Bitmap?,
-    val shouldRetry: Boolean
-  )
+  private enum class CloudImageAttempt {
+    COMPLETE,
+    REJECTED,
+    RETRY
+  }
 
   companion object {
     internal inline fun forEachFaceRowSample(
@@ -518,6 +538,8 @@ constructor() {
     private const val DOWNLOAD_ATTEMPTS: Int = 3
     private val DOWNLOAD_RETRY_DELAY: Duration = 1.5.seconds
     private const val HTTP_TIMEOUT_MILLIS: Int = 20_000
+    private const val MAX_CLOUD_DOWNLOAD_BYTES: Long = 64L * 1024 * 1024
+    private const val TEMP_IMAGE_NAME: String = "nasa-image.png.tmp"
     private const val HTTP_GET_METHOD: String = "GET"
     private const val HTTP_REQUEST_TIMEOUT: Int = 408
     private const val HTTP_TOO_MANY_REQUESTS: Int = 429
@@ -714,14 +736,40 @@ constructor() {
       }
     }
 
+    // Only newly filled pixels need undoing if a PNG stops decoding mid-image.
+    internal fun mergeCloudImage(
+      encodedClouds: ByteArray,
+      observations: BitSet,
+      decode: (() -> Unit) -> Boolean
+    ): Boolean {
+      val rollback: () -> Unit = rollbackLayer@{
+        var index: Int = observations.nextSetBit(0)
+        while (index >= 0) {
+          encodedClouds[index] = 0
+          index = observations.nextSetBit(index + 1)
+        }
+        observations.clear()
+        return@rollbackLayer
+      }
+      var complete: Boolean = false
+      try {
+        complete = decode(rollback)
+        return complete
+      } finally {
+        if (!complete) {
+          rollback()
+        }
+      }
+    }
+
     internal fun mergeCloudRow(
       encodedClouds: ByteArray,
       nasaPixels: IntArray,
-      rowOffset: Int
-    ): Int {
+      rowOffset: Int,
+      observations: BitSet
+    ) {
       require(rowOffset >= 0)
       require(rowOffset + nasaPixels.size <= encodedClouds.size)
-      var newlyCovered = 0
       for (column: Int in nasaPixels.indices) {
         val destination: Int = rowOffset + column
         if (encodedClouds[destination].toInt() != 0) {
@@ -729,9 +777,8 @@ constructor() {
         }
         val percentage: Int = decodeCloudPercentage(nasaPixels[column]) ?: continue
         encodedClouds[destination] = (percentage + ENCODED_OFFSET).toByte()
-        newlyCovered++
+        observations.set(destination)
       }
-      return newlyCovered
     }
 
     internal fun fillMissingPixels(

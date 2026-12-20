@@ -158,6 +158,9 @@ Cloud mask cache:
 
 - `NasaClouds` downloads keyless 4096 x 2048 global WMS images for MODIS Aqua
   and Terra day/night cloud-fraction layers.
+- Standard NASA RGBA PNGs are decoded one row at a time. Coverage merges
+  track newly filled pixels in a bit set so an incomplete download can be undone.
+  Other image encodings use Android's bitmap decoder.
 - The latest complete UTC day is merged first, then one older day fills any
   remaining satellite swath gaps. Complete six-face caches are reused for the
   rest of that observation day.

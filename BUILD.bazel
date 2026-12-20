@@ -42,6 +42,7 @@ kt_android_library(
     plugins = [":hilt_ksp"],
     resource_files = glob(["res/**"]),
     deps = [
+        "@maven//:ar_com_hjg_pngj",
         "@maven//:com_google_android_filament_filament_android",
         "@maven//:com_google_dagger_dagger",
         "@maven//:com_google_dagger_hilt_android",
