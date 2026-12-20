@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<wallpaper xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/astronomy_description"
+    android:settingsActivity="com.phuchienngo.marblemarvelous.permissions.PermissionsActivity"
+    android:showMetadataInPreview="true"
+    android:thumbnail="@drawable/earth_preview" />

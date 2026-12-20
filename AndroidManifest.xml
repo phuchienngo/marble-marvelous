@@ -36,6 +36,44 @@
                 android:resource="@xml/live_wallpaper_earth" />
         </service>
 
+        <service
+            android:name=".filament.AstronomyEarthWallpaperService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/style_astronomy"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/live_wallpaper_astronomy" />
+        </service>
+
+        <service
+            android:name=".filament.AstronomyDetailWallpaperService"
+            android:directBootAware="true"
+            android:exported="true"
+            android:label="@string/style_astronomy_detail"
+            android:permission="android.permission.BIND_WALLPAPER">
+            <intent-filter>
+                <action android:name="android.service.wallpaper.WallpaperService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.wallpaper"
+                android:resource="@xml/live_wallpaper_astronomy_detail" />
+        </service>
+
+        <activity
+            android:name=".permissions.EarthCollectionActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <activity
             android:name="com.phuchienngo.marblemarvelous.permissions.PermissionsActivity"
             android:exported="true"

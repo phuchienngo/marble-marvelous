@@ -5,14 +5,18 @@ material {
     custom0
   ],
   variables : [
-    { name : lookupNormal, precision : medium }
+    { name : lookupNormal, precision : medium },
+    { name : localEye, precision : high }
   ],
   parameters : [
+    { type : bool, name : astronomy },
+    { type : bool, name : hasWeather },
+    { type : bool, name : hasCloudProperties },
     { type : samplerCubemap, format : float, precision : medium, name : dayMap },
     { type : samplerCubemap, format : float, precision : medium, name : nightMap },
     { type : samplerCubemap, format : float, precision : medium, name : cloudMaskMap },
+    { type : samplerCubemap, format : float, precision : medium, name : cloudPropertiesMap },
     { type : float3, name : sunDirection },
-    { type : float3, name : userLocation },
     { type : float, name : time },
     { type : float, name : auroraActivity }
   ],
@@ -31,13 +35,15 @@ material {
 vertex {
   void materialVertex(inout MaterialVertexInputs material) {
     material.lookupNormal = getCustom0();
+    float3 toCamera = getWorldCameraPosition() - material.worldPosition.xyz;
+    material.localEye = float4(transpose(mat3(getWorldFromModelMatrix())) * toCamera, 0.0);
   }
 }
 
 fragment {
   const float cloudIntensityDay = 0.50;
   const float cloudShadowIntensity = 0.40;
-  const float cloudShadowHeight = 0.00733038;
+  const float cloudShadowHeight = 0.0028;
   const float cloudMaskBoost = 0.82;
   const float cloudThinBoostMix = 0.38;
   const float daySharpenAmount = 0.28;
@@ -76,31 +82,44 @@ fragment {
     return mix(mask, sqrt(mask), cloudThinBoostMix);
   }
 
-  float3 cloudLookupTransform(float3 normal) {
-    return normalize(float3(normal.z, normal.x, normal.y));
-  }
-
   void material(inout MaterialInputs material) {
     prepareMaterial(material);
 
     float3 lookup = normalize(variable_lookupNormal.xyz);
-    float3 cloudLookup = cloudLookupTransform(lookup);
-    float3 eyeVector = normalize(getWorldViewVector());
-    float3 worldNormal = normalize(getWorldPosition());
+    float3 cloudLookup = lookup;
+    // Bring the world-space view vector into the same frame as the local sun.
+    float3 eyeVector = normalize(variable_localEye.xyz);
     float3 lightVector = normalize(materialParams.sunDirection);
-    float eyeLight = abs(dot(worldNormal, eyeVector));
+    float eyeLight = clamp(dot(lookup, eyeVector), 0.0, 1.0);
     float lightDirection = dot(lookup, lightVector);
     float inverseLightDirection = 1.0 - lightDirection;
-    float3 cloudLightVector = cloudLookupTransform(lightVector);
+    float3 cloudLightVector = lightVector;
     float3 tangentLight = cloudLightVector - cloudLookup * dot(cloudLookup, cloudLightVector);
-    float tangentLightLength = length(tangentLight);
-    float3 shadowLookup =
-      tangentLightLength > 0.0001
-        ? normalize(cloudLookup + tangentLight / tangentLightLength * cloudShadowHeight)
-        : cloudLookup;
-    float cloudShadowDensity =
-      boostThinCloudMask(sampleCloudMaskTexture(shadowLookup)) * cloudMaskBoost;
-    float cloudShadowCoverage = smoothstep(0.14, 0.90, cloudShadowDensity);
+    // A vertical sun casts no lateral shadow. Bound grazing offsets near dusk.
+    float3 shadowOffset = tangentLight / max(lightDirection, 0.32);
+    float3 shadowLookup = normalize(cloudLookup + shadowOffset * cloudShadowHeight);
+    float opticalShadow = 0.56;
+    if (materialParams.hasCloudProperties) {
+      // Estimate the occluder up-sun, then adjust the ray with its height.
+      // R/G and B/A store premultiplied measurements and their validity.
+      float2 height = texture(materialParams_cloudPropertiesMap, shadowLookup, 0.8).rg;
+      float topHeight = height.x / max(height.y, 0.004);
+      // The height palette saturates at 12 km. Divide by Earth's radius.
+      float offset = mix(cloudShadowHeight, topHeight * (12.0 / 6371.0), height.y);
+      shadowLookup = normalize(cloudLookup + shadowOffset * offset);
+      float2 thickness = texture(materialParams_cloudPropertiesMap, shadowLookup, 0.8).ba;
+      float opticalDepth = thickness.x / max(thickness.y, 0.004);
+      opticalShadow = mix(opticalShadow, mix(0.28, 0.73, 1.0 - exp2(-opticalDepth * 3.0)), thickness.y);
+    }
+    float cloudShadowCoverage;
+    if (materialParams.hasWeather) {
+      // MODIS describes area coverage. Cast a diffuse shadow across that area.
+      cloudShadowCoverage = texture(materialParams_cloudMaskMap, shadowLookup, 2.0).r * opticalShadow;
+    } else {
+      float cloudShadowDensity =
+        boostThinCloudMask(sampleCloudMaskTexture(shadowLookup)) * cloudMaskBoost;
+      cloudShadowCoverage = smoothstep(0.14, 0.90, cloudShadowDensity);
+    }
 
     float daylight = smoothstep(-0.12, 0.30, lightDirection);
     float night = 1.0 - smoothstep(-0.14, 0.22, lightDirection);
@@ -109,6 +128,11 @@ fragment {
     daySurface *= 1.0 - cloudShadowCoverage * cloudIntensityDay * cloudShadowIntensity;
 
     float3 nightSurface = sampleNightTexture(lookup);
+    if (materialParams.astronomy) {
+      float lights = nightSurface.r;
+      nightSurface = float3(0.010, 0.021, 0.050) + daySurface * 0.21 +
+          float3(1.0, 0.72, 0.40) * sqrt(lights) * 1.28;
+    }
     float nightRim = smoothstep(0.0, 0.8, 1.0 - eyeLight);
     nightSurface -= nightRim * 0.05;
     nightSurface *= smoothstep(0.0, 1.0, eyeLight);
@@ -128,20 +152,17 @@ fragment {
     specular *= smoothstep(-1.5, 1.0, daySurface.b - daySurface.r - daySurface.g);
     base += float3(1.0, 0.72, 0.52) * specular * max(lightDirection, 0.0);
 
-    float edgeGlow = 1.0 - eyeLight;
-    edgeGlow = smoothstep(0.12, 1.0, edgeGlow);
-    edgeGlow *= 1.0 - smoothstep(0.80, 0.90, edgeGlow);
-    edgeGlow *= max(lightDirection, 0.0);
+    float edgeGlow = pow(1.0 - eyeLight, 3.0) * smoothstep(-0.24, 0.40, lightDirection);
     float edgeMix = smoothstep(0.1, 0.38, eyeLight);
-    float3 atmosphere = mix(float3(0.38, 0.69, 0.95), float3(0.68, 0.82, 0.94), edgeMix);
+    float3 atmosphere = mix(float3(0.20, 0.58, 1.0), float3(0.42, 0.70, 1.0), edgeMix);
     float atmosphereOverCloud = 1.0 - cloudShadowCoverage * 0.72;
-    base = mix(base, atmosphere, edgeGlow * 0.55 * atmosphereOverCloud);
+    base = mix(base, atmosphere, edgeGlow * 0.86 * atmosphereOverCloud);
 
     // Aurora: an animated curtain around the auroral oval on the night side. The
     // oval sits near 66 deg latitude and expands toward the equator as activity
     // (from the real planetary Kp index) rises. Gated on the (cheap) night factor
     // so the day hemisphere skips the transcendental band/shimmer math entirely.
-    float auroraNight = smoothstep(0.06, -0.18, lightDirection);
+    float auroraNight = 1.0 - smoothstep(-0.18, 0.06, lightDirection);
     if (auroraNight > 0.001) {
       float auroraLatitude = asin(clamp(lookup.y, -1.0, 1.0));
       float auroraBandCenter = 1.22 - materialParams.auroraActivity * 0.28;
@@ -157,19 +178,6 @@ fragment {
       float3 auroraColor =
         mix(float3(0.15, 0.95, 0.45), float3(0.35, 0.55, 1.0), smoothstep(1.0, 1.35, abs(auroraLatitude)));
       base += auroraColor * auroraAmount * 0.7;
-    }
-
-    // "You are here" marker: a solid dot plus an expanding, fading sonar ping at
-    // the user's location (mesh-local direction). Gated on a cheap dot product so
-    // only fragments near the location run acos / the ping animation.
-    float locationDot = dot(lookup, normalize(materialParams.userLocation));
-    if (locationDot > 0.98) {
-      float locationAngle = acos(clamp(locationDot, -1.0, 1.0));
-      float ping = fract(materialParams.time * 0.5);
-      float pingRing = smoothstep(0.010, 0.0, abs(locationAngle - ping * 0.11)) * (1.0 - ping);
-      float markerCore = smoothstep(0.020, 0.006, locationAngle);
-      float marker = clamp(markerCore + pingRing, 0.0, 1.0);
-      base = mix(base, float3(0.25, 0.95, 1.0), marker * 0.9);
     }
 
     material.baseColor = float4(clamp(base, 0.0, 1.0), 1.0);

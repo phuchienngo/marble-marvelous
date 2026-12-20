@@ -5,12 +5,18 @@ material {
     custom0
   ],
   variables : [
-    { name : lookupNormal, precision : medium }
+    { name : lookupNormal, precision : high },
+    { name : markerViewport, precision : high }
   ],
   parameters : [
+    { type : bool, name : hasWeather },
+    { type : bool, name : hasCloudProperties },
     { type : samplerCubemap, format : float, precision : medium, name : cloudMaskMap },
+    { type : samplerCubemap, format : float, precision : medium, name : cloudPropertiesMap },
     { type : samplerCubemap, format : float, precision : medium, name : cloudDetailMap },
-    { type : float3, name : sunDirection }
+    { type : float3, name : sunDirection },
+    { type : float3, name : userLocation },
+    { type : float, name : time }
   ],
   blending : transparent,
   culling : back,
@@ -31,17 +37,21 @@ material {
 vertex {
   void materialVertex(inout MaterialVertexInputs material) {
     float3 lookup = normalize(getCustom0().xyz);
-    material.worldPosition.xyz += normalize(material.worldPosition.xyz) * 0.0042;
     material.lookupNormal = float4(lookup, 1.0);
+    highp mat4 model = getWorldFromModelMatrix();
+    highp float4 point = model * float4(materialParams.userLocation, 1.0);
+    highp float4 clip = getClipFromWorldMatrix() * point;
+    float3 normal = normalize(point.xyz - model[3].xyz);
+    float facing = dot(normal, normalize(getWorldCameraPosition() - point.xyz));
+    material.markerViewport = float4(clip.xy / clip.w * 0.5 + 0.5,
+                                    smoothstep(0.06, 0.24, facing), 0.0);
   }
 }
 
 fragment {
-  const float cloudMaskSampleOffset = 0.0070;
-  const float cloudDetailSampleOffset = 0.0050;
-  const float cloudShadowHeight = 0.00733038;
-  const float cloudReliefScale = 4.2;
-  const float cloudDetailReliefMix = 0.11;
+  const float cloudMaskSampleOffset = 0.0024;
+  const float cloudShadowHeight = 0.0028;
+  const float cloudReliefScale = 1.45;
   const float cloudMaskBoost = 0.90;
   const float cloudThinBoostMix = 0.20;
   const float cloudSelfShadowStrength = 0.30;
@@ -62,26 +72,96 @@ fragment {
     return mix(mask, sqrt(mask), cloudThinBoostMix);
   }
 
-  float3 cloudLookupTransform(float3 normal) {
-    return normalize(float3(normal.z, normal.x, normal.y));
+  // Interpolate a 3D lattice in Earth coordinates, continuous across cube seams.
+  // Integer coordinates give adjacent cells identical values on shared faces,
+  // including on GPUs that use half precision for material arithmetic.
+  float4 latticeValues(highp uvec4 seeds) {
+    seeds = (seeds ^ (seeds >> 16u)) * 0x7feb352du;
+    seeds = (seeds ^ (seeds >> 15u)) * 0x846ca68bu;
+    return float4(seeds >> 22u) * (1.0 / 1023.0);
   }
 
-  void material(inout MaterialInputs material) {
-    prepareMaterial(material);
+  float billows(highp float3 position) {
+    highp uvec3 cell = uvec3(ivec3(floor(position)) + 256);
+    highp uint origin = cell.x + 512u * cell.y + 262144u * cell.z;
+    highp uvec4 seeds = origin + uvec4(0u, 1u, 512u, 513u);
+    float3 f = fract(position);
+    f = f * f * (3.0 - 2.0 * f);
+    float4 plane = mix(latticeValues(seeds), latticeValues(seeds + 262144u), f.z);
+    float2 row = mix(plane.xy, plane.zw, f.y);
+    return mix(row.x, row.y, f.x);
+  }
 
-    float3 lookup = normalize(variable_lookupNormal.xyz);
-    float3 cloudLookup = cloudLookupTransform(lookup);
-    float3 lightVector = normalize(materialParams.sunDirection);
-    float3 cloudLightVector = cloudLookupTransform(lightVector);
-    float lightDirection = dot(lookup, lightVector);
+  float4 weatherClouds(highp float3 n, float3 tangentLight, float sun) {
+    // Cloud fraction measures covered area, not optical thickness. Use broad
+    // weather fronts to place clouds and retain variation even at 100% cover.
+    float observed = texture(materialParams_cloudMaskMap, n, 0.15).r;
+    float neighborhood = texture(materialParams_cloudMaskMap, n, 2.4).r;
+    float front = mix(observed, neighborhood, 0.30);
+
+    // Bridge narrow gaps when two nearby cloud samples enclose the point.
+    // Opposing pairs keep isolated clouds from expanding into open sky.
+    highp float3 across = tangentForNormal(n) * 0.012;
+    highp float3 along = cross(n, across);
+    float acrossCover = min(texture(materialParams_cloudMaskMap, n - across, 1.6).r,
+                            texture(materialParams_cloudMaskMap, n + across, 1.6).r);
+    float alongCover = min(texture(materialParams_cloudMaskMap, n - along, 1.6).r,
+                           texture(materialParams_cloudMaskMap, n + along, 1.6).r);
+    float gapCover = max(acrossCover, alongCover);
+    front += max(gapCover - front, 0.0) * smoothstep(0.22, 0.64, neighborhood) * 0.77;
+
+    float detail = sampleCloudDetail(n);
+    float localMean = texture(materialParams_cloudDetailMap, n, 4.0).r;
+    float textureRelief = (detail - localMean) * 0.83 + (detail - 0.18) * 0.19;
+    // Rotate and perturb the support of the larger lobes to break up the grid.
+    highp float3 p = n - (2.0 / 3.0) * (n.x + n.y + n.z);
+    float fine = billows(p.zxy * 87.0) * 0.62 + billows(n * 192.0) * 0.38;
+    highp float3 warped = p + (fine - 0.5) * 0.028;
+    float lobes = smoothstep(0.16, 0.86, billows(warped * 14.0));
+    float volume = 0.62 * lobes + 0.38 * billows(warped.yzx * 39.0);
+    float body = front * 0.70 - 0.15 + (volume - 0.5) * 1.30;
+    float density = body + (fine - 0.5) * 0.30 + textureRelief;
+    float coverage = smoothstep(0.02, 0.62, front) * smoothstep(0.09, 0.96, density);
+
+    // Dense clouds can be opaque while still showing relief. Compress the
+    // tallest peaks smoothly so their lighting gradients survive full cover.
+    float relief = mix(body, density, 0.60);
+    float peak = max(relief - 0.70, 0.0);
+    float height = clamp(relief, 0.0, 0.70) + peak / (1.0 + 3.0 * peak);
+
+    // Project the height slope toward the sun. Scale by the pixel footprint
+    // so relief stays stable as the globe moves and recedes toward the limb.
+    float3 dx = dFdx(n) * 400.0;
+    float3 dy = dFdy(n) * 400.0;
+    float slope = dFdx(height) * dot(dx, tangentLight) / max(dot(dx, dx), 0.25)
+                + dFdy(height) * dot(dy, tangentLight) / max(dot(dy, dy), 0.25);
+    // Skylight keeps the shaded sides visible. Direct illumination falls off
+    // with solar elevation, even on the fully daylit hemisphere.
+    float lit = saturate(0.16 + height * 0.82 - slope * 1.50);
+    float illumination = 0.60 + 0.40 * max(sun, 0.0);
+    float3 color = mix(float3(0.48, 0.53, 0.60), float3(1.0), lit) * illumination;
+    color *= mix(float3(0.80, 0.53, 0.40), float3(1.0), smoothstep(0.0, 0.36, sun));
+    float daylight = smoothstep(-0.18, 0.28, sun);
+    color = mix(float3(0.22, 0.26, 0.34), color, daylight);
+    float dayOpacity = 0.93;
+    if (materialParams.hasCloudProperties) {
+      float4 properties = texture(materialParams_cloudPropertiesMap, n);
+      float opticalDepth = properties.b / max(properties.a, 0.004);
+      float transmission = exp2(-opticalDepth * 3.4);
+      // Preserve small-scale texture. The satellite controls the opacity
+      // of each cloud group, while unmatched pixels keep the original look.
+      dayOpacity = mix(dayOpacity, mix(1.0, 0.46, transmission), properties.a);
+    }
+    float opacity = coverage * mix(0.16, dayOpacity, daylight);
+    return float4(color * opacity, opacity);
+  }
+
+  float4 bundledClouds(float3 cloudLookup, float3 cloudLightVector, float lightDirection, float3 tangentLight) {
     float3 cloudTangent = tangentForNormal(cloudLookup);
     float3 cloudBitangent = cross(cloudLookup, cloudTangent);
-    float3 tangentLight = cloudLightVector - cloudLookup * dot(cloudLookup, cloudLightVector);
-    float tangentLightLength = length(tangentLight);
-    float3 shadowLookup =
-      tangentLightLength > 0.0001
-        ? normalize(cloudLookup + tangentLight / tangentLightLength * cloudShadowHeight)
-        : cloudLookup;
+    // A vertical sun casts no lateral shadow. Bound grazing offsets near dusk.
+    float3 shadowLookup = normalize(cloudLookup + tangentLight *
+        (cloudShadowHeight / max(lightDirection, 0.32)));
 
     float weatherMask = sampleCloudMask(cloudLookup);
     float maskPositiveTangent = sampleCloudMask(cloudLookup + cloudTangent * cloudMaskSampleOffset);
@@ -90,21 +170,15 @@ fragment {
     float maskNegativeBitangent = sampleCloudMask(cloudLookup - cloudBitangent * cloudMaskSampleOffset);
     float maskBlur =
       (maskPositiveTangent + maskNegativeTangent + maskPositiveBitangent + maskNegativeBitangent) * 0.25;
-    float featheredWeatherMask = mix(weatherMask, maskBlur, 0.34);
+    float featheredWeatherMask = mix(weatherMask, maskBlur, 0.09);
     float weatherShadowMask = sampleCloudMask(shadowLookup);
     float boostedWeatherMask = boostThinCloudMask(featheredWeatherMask);
     float boostedWeatherShadowMask = boostThinCloudMask(weatherShadowMask);
 
-    float detailCenter = sampleCloudDetail(cloudLookup);
-    float detailPositiveTangent =
-      sampleCloudDetail(cloudLookup + cloudTangent * cloudDetailSampleOffset);
-    float detailPositiveBitangent =
-      sampleCloudDetail(cloudLookup + cloudBitangent * cloudDetailSampleOffset);
-    float detailDome = smoothstep(0.12, 0.88, detailCenter);
-    float fineModulation = mix(0.94, 1.04, smoothstep(0.10, 0.90, detailCenter));
-    float cloudDensity = boostedWeatherMask * fineModulation * cloudMaskBoost;
-    float cloudShadowDensity = boostedWeatherShadowMask * fineModulation * cloudMaskBoost;
-    float cloudCoverage = smoothstep(0.13, 0.92, cloudDensity);
+    float detailDome = smoothstep(0.12, 0.88, weatherMask);
+    float cloudDensity = boostedWeatherMask * cloudMaskBoost;
+    float cloudShadowDensity = boostedWeatherShadowMask * cloudMaskBoost;
+    float cloudCoverage = boostedWeatherMask * smoothstep(0.008, 0.05, featheredWeatherMask);
     float cloudCore = smoothstep(0.30, 0.86, cloudCoverage);
     float maskPeak = clamp((weatherMask - maskBlur) * 1.7 + 0.5, 0.0, 1.0);
     float baseHeight = smoothstep(0.12, 0.90, cloudDensity);
@@ -130,17 +204,10 @@ fragment {
         maskPositiveTangent - maskNegativeTangent,
         maskPositiveBitangent - maskNegativeBitangent
       );
-    float2 detailGradient =
-      float2(
-        detailPositiveTangent - detailCenter,
-        detailPositiveBitangent - detailCenter
-      );
-    float2 cloudGradient =
-      maskGradient + detailGradient * cloudCore * cloudDetailReliefMix;
     float3 cloudNormal =
       normalize(
-        cloudLookup - cloudTangent * cloudGradient.x * cloudReliefScale -
-          cloudBitangent * cloudGradient.y * cloudReliefScale
+        cloudLookup - cloudTangent * maskGradient.x * cloudReliefScale -
+          cloudBitangent * maskGradient.y * cloudReliefScale
       );
     float directionalLight =
       (0.62 + 0.38 * smoothstep(-0.20, 0.85, dot(cloudNormal, cloudLightVector))) *
@@ -152,7 +219,7 @@ fragment {
 
     float dayFactor = smoothstep(-0.18, 0.28, lightDirection);
     float opacityRelief = mix(0.42, 0.86, smoothstep(0.10, 0.90, puffHeight));
-    float dayOpacity = 0.58 * cloudCoverage * opacityRelief;
+    float dayOpacity = cloudCoverage * mix(0.72, 0.97, opacityRelief);
     float nightOpacity = 0.28 * cloudCoverage * mix(0.42, 0.78, opacityRelief);
     float opacity = mix(nightOpacity, dayOpacity, dayFactor);
     float3 dayColor =
@@ -162,11 +229,48 @@ fragment {
         smoothstep(0.12, 0.92, puffHeight)
       );
     dayColor *= directionalLight * interiorRelief;
+    float horizon = 1.0 - smoothstep(0.0, 0.36, lightDirection);
+    dayColor *= mix(float3(1.0), float3(1.0, 0.74, 0.55), horizon * 0.72);
     float3 nightColor =
       mix(float3(0.24, 0.27, 0.34), float3(0.38, 0.42, 0.50), puffHeight) *
       interiorRelief;
     float3 color = mix(nightColor, dayColor, dayFactor);
     opacity = clamp(opacity, 0.0, 1.0);
-    material.baseColor = float4(clamp(color, 0.0, 1.0) * opacity, opacity);
+    return float4(clamp(color, 0.0, 1.0) * opacity, opacity);
+  }
+
+  float markerOpacity() {
+    // Screen-space stroke width stays stable as the camera zooms. Draw after
+    // the clouds so a thick cloud bank cannot interrupt the ring.
+    if (variable_markerViewport.z <= 0.0) {
+      return 0.0;
+    }
+    highp float2 resolution = getResolution().xy;
+    highp float2 delta = (getNormalizedViewportCoord().xy - variable_markerViewport.xy) * resolution;
+    float distance = length(delta);
+    float scale = max(min(resolution.x, resolution.y) / 1080.0, 0.65);
+    float ping = fract(materialParams.time * 0.5);
+    float radius = mix(9.0, 34.0, ping) * scale;
+    float ring = (1.0 - smoothstep(0.35, 1.85, abs(distance - radius))) * (1.0 - ping);
+    float dotOpacity = 1.0 - smoothstep(3.2 * scale, 4.4 * scale, distance);
+    return max(ring * 0.78, dotOpacity) * variable_markerViewport.z;
+  }
+
+  void material(inout MaterialInputs material) {
+    prepareMaterial(material);
+
+    highp float3 lookup = normalize(variable_lookupNormal.xyz);
+    highp float3 cloudLookup = lookup;
+    float3 lightVector = normalize(materialParams.sunDirection);
+    float3 cloudLightVector = lightVector;
+    float lightDirection = dot(lookup, lightVector);
+    float3 tangentLight = cloudLightVector - cloudLookup * lightDirection;
+    float4 cloud;
+    if (materialParams.hasWeather) {
+      cloud = weatherClouds(cloudLookup, tangentLight, lightDirection);
+    } else {
+      cloud = bundledClouds(cloudLookup, cloudLightVector, lightDirection, tangentLight);
+    }
+    material.baseColor = mix(cloud, float4(0.25, 0.95, 1.0, 1.0), markerOpacity());
   }
 }

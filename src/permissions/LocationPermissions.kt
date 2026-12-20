@@ -1,17 +1,28 @@
 package com.phuchienngo.marblemarvelous.permissions
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 
-class LocationPermissions(
-  context: Context,
-  listener: PermissionsListener
-) : UserPermissions(context, listener) {
-  override fun getPermissions(): Array<String> = arrayOf(LOCATION_PERMISSION)
+internal object LocationPermissions {
+  private const val COARSE: String = Manifest.permission.ACCESS_COARSE_LOCATION
+  private const val FINE: String = Manifest.permission.ACCESS_FINE_LOCATION
 
-  override fun getSharedPrefKey(): String = LOCATION_KEY
+  fun requested(): Array<String> = arrayOf(COARSE, FINE)
 
-  companion object {
-    const val LOCATION_PERMISSION: String = "android.permission.ACCESS_FINE_LOCATION"
-    const val LOCATION_KEY: String = "location"
+  fun isGranted(context: Context): Boolean =
+    context.checkSelfPermission(COARSE) == PackageManager.PERMISSION_GRANTED ||
+      context.checkSelfPermission(FINE) == PackageManager.PERMISSION_GRANTED
+
+  fun isGranted(permissions: Array<out String>, results: IntArray): Boolean {
+    for (index in permissions.indices) {
+      val name: String = permissions[index]
+      if ((name == COARSE || name == FINE) &&
+        results.getOrNull(index) == PackageManager.PERMISSION_GRANTED
+      ) {
+        return true
+      }
+    }
+    return false
   }
 }

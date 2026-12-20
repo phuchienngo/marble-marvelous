@@ -4,8 +4,50 @@ import com.google.android.filament.Texture
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 class FilamentEarthAssetPathsTest {
+  @Test
+  fun usesImportedCloudDetailIndependentlyOfTheSurfaceTextures() {
+    assertEquals("astronomy/clouds.ktx", FilamentEarthTextures.cloudDetailAsset(setOf("clouds.ktx")))
+    assertEquals("earth/clouds.ktx", FilamentEarthTextures.cloudDetailAsset(setOf("day.ktx", "night.ktx")))
+  }
+
+  @Test
+  fun astronomyRequiresAllThreeTextures() {
+    val complete: Set<String> = setOf("day.ktx", "night.ktx", "clouds.ktx")
+    assertEquals(true, FilamentEarthTextures.hasAstronomySet(complete))
+    for (missing: String in complete) {
+      assertEquals(false, FilamentEarthTextures.hasAstronomySet(complete - missing))
+    }
+  }
+
+  @Test
+  fun validatesImportedCubemapLevelsWhenPresent() {
+    val directory: File = File("assets/astronomy")
+    if (!directory.isDirectory) {
+      return
+    }
+    for ((name, size) in mapOf("day" to 2048, "night" to 1984, "clouds" to 1024)) {
+      val data: ByteBuffer = ByteBuffer.wrap(File(directory, "$name.ktx").readBytes())
+        .order(ByteOrder.LITTLE_ENDIAN)
+      assertEquals(0x9274, data.getInt(28))
+      assertEquals(size, data.getInt(36))
+      assertEquals(size, data.getInt(40))
+      assertEquals(6, data.getInt(52))
+      assertEquals(FilamentEarthTextures.mipLevelCount(size), data.getInt(56))
+      var offset = 64 + data.getInt(60)
+      for (level in 0 until data.getInt(56)) {
+        val blocks: Int = ((size shr level) + 3) / 4
+        val faceBytes: Int = blocks * blocks * 8
+        assertEquals(faceBytes, data.getInt(offset))
+        offset += 4 + faceBytes * 6
+      }
+      assertEquals(data.limit(), offset)
+    }
+  }
+
   @Test
   fun usesEveryBundledSeasonalDayMapAsset() {
     val bundledDayMaps: Set<String> =

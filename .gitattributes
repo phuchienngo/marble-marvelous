@@ -1,0 +1,4 @@
+assets/astronomy/*.ktx filter=lfs diff=lfs merge=lfs -text
+assets/filament/*.filamat filter=lfs diff=lfs merge=lfs -text
+assets/earth/*.ktx filter=lfs diff=lfs merge=lfs -text
+assets/earth/*.g3db filter=lfs diff=lfs merge=lfs -text

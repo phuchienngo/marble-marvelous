@@ -9,6 +9,7 @@ import org.junit.Test
 import java.time.LocalDate
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
 
 class NasaCloudsTest {
   @Test
@@ -22,18 +23,52 @@ class NasaCloudsTest {
   @Test
   fun reusesOnlyCompleteCloudCacheFromSameObservationDate() {
     val cacheDirectory: File = createCacheDirectory()
-    NasaClouds.cloudCacheDateFile(cacheDirectory).writeText("2026-07-11")
-    for (face: String in FACE_NAMES) {
-      RandomAccessFile(File(cacheDirectory, "$face-nasa-v5.r8"), "rw").use cacheFace@{ file: RandomAccessFile ->
-        file.setLength(EXPECTED_FACE_BYTES)
-        return@cacheFace
-      }
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val cache: File = NasaClouds.cacheFile(cacheDirectory)
+    val faces: ByteBuffer = ByteBuffer.allocate(NasaClouds.CACHE_FACE_BYTES)
+    RandomAccessFile(cache, "rw").use sample@{ file: RandomAccessFile ->
+      file.writeBytes(date.toString())
+      file.writeByte(123)
+      assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date))
+      assertFalse(NasaClouds.readCachedFaces(cacheDirectory, faces))
+      file.setLength(10L + NasaClouds.CACHE_FACE_BYTES)
+      return@sample
     }
+    assertTrue(NasaClouds.isCacheCurrent(cacheDirectory, date))
+    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.minusDays(1)))
+    File(cacheDirectory, cache.name + ".tmp").writeText(date.plusDays(1).toString())
+    assertNull(NasaClouds.readCache(cache, faces, expectedDate = date.plusDays(1)))
+    assertEquals(0, faces.position())
+    assertTrue(NasaClouds.readCachedFaces(cacheDirectory, faces))
+    assertEquals(123, faces.get(0).toInt())
+    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, date.plusDays(1)))
+  }
 
-    assertTrue(NasaClouds.isCacheCurrent(cacheDirectory, LocalDate.of(2026, 7, 11)))
-    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, LocalDate.of(2026, 7, 10)))
-    File(cacheDirectory, "px-nasa-v5.r8").delete()
-    assertFalse(NasaClouds.isCacheCurrent(cacheDirectory, LocalDate.of(2026, 7, 11)))
+  @Test
+  fun distinguishesMissingCloudPropertiesFromMeasuredZero() {
+    val palette = CloudPropertyPalette(listOf("# Color and measurement", "ff0000 1", "660077 255"))
+    assertEquals(0, palette.decode(0x00FF0000))
+    assertEquals(0, palette.decode(0xFF000000.toInt()))
+    assertEquals(1, palette.decode(0xFFFF0000.toInt()))
+    assertEquals(255, palette.decode(0xFF660077.toInt()))
+
+    val row: ByteArray = ByteArray(6)
+    NasaCloudProperties.writeMeasurement(row, 0, 0)
+    NasaCloudProperties.writeMeasurement(row, 2, 1)
+    NasaCloudProperties.writeMeasurement(row, 4, 255.toByte())
+    assertEquals(listOf(0, 0, 0, 255, 255, 255), row.map { value: Byte -> value.toInt() and 255 })
+  }
+
+  @Test
+  fun supplementalProductsRequestTheirOwnResolution() {
+    val query: String = NasaClouds.cloudImageUri(
+      date = LocalDate.of(2026, 7, 11),
+      layer = NasaCloudProperty.OPTICAL_THICKNESS.layer,
+      width = NasaCloudProperties.WIDTH,
+      height = NasaCloudProperties.HEIGHT
+    ).query
+    assertTrue(query.contains("LAYERS=MODIS_Aqua_Cloud_Optical_Thickness&"))
+    assertTrue(query.contains("&WIDTH=2048&HEIGHT=1024&"))
   }
 
   @Test
@@ -206,7 +241,5 @@ class NasaCloudsTest {
     private const val SOFT_EDGE_MINIMUM: Int = 40
     private const val SOFT_CORE_MINIMUM: Int = 100
     private const val MINIMUM_CORE_TO_EDGE_RATIO: Int = 3
-    private const val EXPECTED_FACE_BYTES: Long = 1024L * 1024L
-    private val FACE_NAMES: Array<String> = arrayOf("px", "nx", "py", "ny", "pz", "nz")
   }
 }

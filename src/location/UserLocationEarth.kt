@@ -8,7 +8,6 @@ import android.location.LocationManager
 import android.util.Log
 import com.phuchienngo.marblemarvelous.R
 import com.phuchienngo.marblemarvelous.permissions.LocationPermissions
-import com.phuchienngo.marblemarvelous.permissions.PermissionsListener
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Locale
 import java.util.TimeZone
@@ -20,26 +19,24 @@ class UserLocationEarth
 @Inject
 constructor(
   @param:ApplicationContext private val context: Context
-) : PermissionsListener {
+) {
   private val locationManager: LocationManager =
     context.getSystemService("location") as LocationManager
-  private val locationPermissions: LocationPermissions = LocationPermissions(context, this)
-  private var permissionsAccepted: Boolean = locationPermissions.arePermissionsGranted()
   private var countriesJson: String? = null
 
   @SuppressLint("MissingPermission")
-  fun lastKnown(requestPermissions: Boolean): GeoLocation {
-    val preferences: SharedPreferences = getSharedPreferences()
-    permissionsAccepted = locationPermissions.arePermissionsGranted()
-    if (!permissionsAccepted) {
-      if (requestPermissions && !locationPermissions.arePermissionsGranted() &&
-        !locationPermissions.werePermissionsAsked()
-      ) {
-        locationPermissions.requestPermissions()
-      }
+  fun lastKnown(): GeoLocation {
+    if (!LocationPermissions.isGranted(context)) {
       return getFallbackLocation()
     }
-    val location: Location? = locationManager.getLastKnownLocation("passive")
+    val preferences: SharedPreferences = getSharedPreferences()
+    val location: Location? =
+      try {
+        locationManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+      } catch (_: SecurityException) {
+        // While-in-use access can be unavailable when only a wallpaper is visible.
+        null
+      }
     if (location != null) {
       val lat: Float = location.latitude.toFloat()
       val lng: Float = location.longitude.toFloat()
@@ -57,15 +54,13 @@ constructor(
   }
 
   private fun getCachedLocation(preferences: SharedPreferences): GeoLocation? {
-    val longitude: Float = preferences.getFloat(PREF_LAST_LNG, 0.0f)
-    val latitude: Float = preferences.getFloat(PREF_LAST_LAT, 0.0f)
-    if (longitude != 0.0f || latitude != 0.0f) {
-      return GeoLocation(
-        longitudeDegrees = longitude,
-        latitudeDegrees = latitude
-      )
+    if (!preferences.contains(PREF_LAST_LNG) || !preferences.contains(PREF_LAST_LAT)) {
+      return null
     }
-    return null
+    return GeoLocation(
+      longitudeDegrees = preferences.getFloat(PREF_LAST_LNG, 0.0f),
+      latitudeDegrees = preferences.getFloat(PREF_LAST_LAT, 0.0f)
+    )
   }
 
   private fun getFallbackLocation(): GeoLocation {
@@ -93,12 +88,6 @@ constructor(
     } catch (e: Exception) {
       Log.e(TAG, "Cannot load country fallback location", e)
       null
-    }
-  }
-
-  override fun onPermissionsAccepted(key: String) {
-    if (key == "location") {
-      permissionsAccepted = true
     }
   }
 

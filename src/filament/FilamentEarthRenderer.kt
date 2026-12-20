@@ -36,6 +36,7 @@ import java.time.Instant
 internal class FilamentEarthRenderer(
   context: Context,
   private val isPreview: Boolean,
+  private val style: EarthStyle,
   private val userLocation: UserLocationEarth
 ) {
   private val engine: Engine
@@ -53,6 +54,7 @@ internal class FilamentEarthRenderer(
   private val materialInstance: MaterialInstance
   private val cloudMaterial: Material
   private val cloudMaterialInstance: MaterialInstance
+  private val earthMeshRadius: Float
   private val earthTextures: FilamentEarthTextures
   private val vertexBuffer: VertexBuffer
   private val indexBuffer: IndexBuffer
@@ -136,6 +138,7 @@ internal class FilamentEarthRenderer(
         context.assets.open(EARTH_MODEL_ASSET).use { input ->
           FilamentG3dbEarthMesh.load(input)
         }
+      earthMeshRadius = mesh.boundingHalfExtent
       vertexBuffer = createVertexBuffer(mesh)
       cleanupStack.register {
         engine.destroyVertexBuffer(vertexBuffer)
@@ -160,7 +163,7 @@ internal class FilamentEarthRenderer(
       cleanupStack.register {
         engine.destroyMaterialInstance(cloudMaterialInstance)
       }
-      earthTextures = FilamentEarthTextures.create(context, engine)
+      earthTextures = FilamentEarthTextures.create(context, engine, style)
       cleanupStack.register {
         earthTextures.destroy(engine)
       }
@@ -237,6 +240,8 @@ internal class FilamentEarthRenderer(
       cleanupStack.register {
         engine.destroyEntity(cloudEntity)
       }
+      val transformManager = engine.transformManager
+      transformManager.setTransform(transformManager.getInstance(cloudEntity), cloudTransform)
       scene.addEntity(cloudEntity)
       cleanupStack.register {
         scene.removeEntity(cloudEntity)
@@ -324,6 +329,7 @@ internal class FilamentEarthRenderer(
     val elapsedSeconds: Float = motionClock.elapsedSeconds(frameTimeNanos)
     stars.setTime(elapsedSeconds)
     materialInstance.setParameter(FilamentEarthMaterial.TIME, elapsedSeconds)
+    cloudMaterialInstance.setParameter(FilamentEarthMaterial.TIME, elapsedSeconds)
     if (!renderer.beginFrame(currentSwapChain, frameTimeNanos)) {
       return
     }
@@ -411,6 +417,10 @@ internal class FilamentEarthRenderer(
 
   private fun updateEarthTransform(frameTimeNanos: Long) {
     refreshDateSampleIfNeeded()
+    // Detail keeps the camera above the same point as the local sun moves.
+    if (style == EarthStyle.ASTRONOMY_DETAIL) {
+      return
+    }
     val seconds: Float = motionClock.elapsedSeconds(frameTimeNanos)
     val angle: Float =
       FilamentEarthMotion.earthYawRadians(
@@ -449,7 +459,7 @@ internal class FilamentEarthRenderer(
   private fun updateCamera() {
     val now: Instant = DateUtils.now()
     val utcDayRatio: Float = DateUtils.utcDayRatio(now)
-    val location: GeoLocation = userLocation.lastKnown(requestPermissions = false)
+    val location: GeoLocation = userLocation.lastKnown()
     // Mesh-local direction of the user's location (no rotation): the earth shader
     // works in mesh-local space, so the marker rides the geography as it spins.
     val markerDirection: Vec3 =
@@ -460,8 +470,8 @@ internal class FilamentEarthRenderer(
           radius = 1.0f,
           earthRotationDegrees = 0.0f
         )
-        .normalized()
-    materialInstance.setParameter(
+        .scale(earthMeshRadius)
+    cloudMaterialInstance.setParameter(
       FilamentEarthMaterial.USER_LOCATION,
       markerDirection.x,
       markerDirection.y,
@@ -472,12 +482,16 @@ internal class FilamentEarthRenderer(
         longitudeDegrees = location.longitudeDegrees,
         latitudeDegrees = location.latitudeDegrees,
         radius = EARTH_SURFACE_RADIUS,
-        earthRotationDegrees = FULL_ROTATION_DEGREES * utcDayRatio
+        earthRotationDegrees = if (style == EarthStyle.ASTRONOMY_DETAIL) {
+          0.0f
+        } else {
+          FULL_ROTATION_DEGREES * utcDayRatio
+        }
       )
     val cameraPosition: Vec3 =
       addToVectorSpace(
         main = surface,
-        offset = FilamentCameraFraming.offsetFor(now, isPreview),
+        offset = FilamentCameraFraming.offsetFor(now, isPreview, style),
         up = CAMERA_UP
       )
     camera.lookAt(
@@ -580,7 +594,7 @@ internal class FilamentEarthRenderer(
     private const val CAMERA_FOV_DEGREES: Float = 20.0f
     private const val CAMERA_NEAR: Double = 0.1
     private const val CLOUD_SHELL_BOUND_SCALE: Float = 1.02f
-    private const val CLOUD_SHELL_SCALE: Float = 1.0040f
+    private const val CLOUD_SHELL_SCALE: Float = 1.0028f
     private const val DATE_SAMPLE_INTERVAL_MILLIS: Long = 1000L
     private const val DEFAULT_AURORA_ACTIVITY: Float = 0.25f
     private const val EARTH_MODEL_ASSET: String = "earth/earth.g3db"
