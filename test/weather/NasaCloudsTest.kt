@@ -143,7 +143,19 @@ class NasaCloudsTest {
         NasaCloudProperties.writeMeasurement(expected, offset + 2, thickness?.get(sample) ?: 0)
       }
       val restored: ByteBuffer = ByteBuffer.allocate(expected.size)
-      assertEquals(date, NasaClouds.readCache(file, restored, date))
+      val bandBytes: Int = 2 * NasaCloudProperties.DECODED_GROUP_BYTES
+      val faceBytes: Int = NasaCloudProperties.FACE_BYTES / NasaClouds.FACE_COUNT
+      val actualDate: LocalDate? = NasaClouds.readCacheFaces(file, faceBytes, date) readFace@{
+          _: Int, reader: NasaClouds.CacheFaceReader ->
+        repeat(faceBytes / bandBytes) readBand@{
+          restored.limit(restored.position() + bandBytes)
+          reader.readBlocks(restored)
+          return@readBand
+        }
+        return@readFace
+      }
+      assertEquals(date, actualDate)
+      assertEquals(expected.size, restored.position())
       assertArrayEquals(expected, restored.array())
     }
   }

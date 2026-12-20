@@ -54,6 +54,7 @@ internal object NasaCloudProperties {
   private const val ROW_BYTES: Int = FACE_SIZE * CHANNELS
   private const val ROWS_PER_GROUP: Int = 64
   const val PLANE_BYTES: Int = FACE_SIZE * ROWS_PER_GROUP
+  const val DECODED_GROUP_BYTES: Int = PLANE_BYTES * CHANNELS
   private const val PACKED_GROUP_BYTES: Int = 2 * PLANE_BYTES
   private const val GROUPS_PER_FACE: Int = FACE_SIZE / ROWS_PER_GROUP
   val PACKED_HEADER: ByteArray = byteArrayOf('N'.code.toByte(), 'C'.code.toByte(), 'P'.code.toByte(), 2)
@@ -101,8 +102,9 @@ internal object NasaCloudProperties {
     private val row: ByteArray = ByteArray(ROW_BYTES)
     private val group: ByteArray = ByteArray(PACKED_GROUP_BYTES)
 
-    fun readFace(output: ByteBuffer) {
-      for (groupIndex: Int in 0 until GROUPS_PER_FACE) {
+    fun readGroups(output: ByteBuffer) {
+      require(output.remaining() % DECODED_GROUP_BYTES == 0)
+      while (output.hasRemaining()) {
         input.readFully(group)
         for (rowIndex: Int in 0 until ROWS_PER_GROUP) {
           val rowOffset: Int = rowIndex * FACE_SIZE

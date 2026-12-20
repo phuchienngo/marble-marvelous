@@ -1,6 +1,7 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import com.google.android.filament.Texture
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -230,6 +231,21 @@ class FilamentEarthAssetPathsTest {
         assertEquals(face * 32 + channel + 6, mip.get().toInt() and 0xFF)
       }
     }
+  }
+
+  @Test
+  fun downsamplesConsecutiveBaseUploadBandsInFaceOrder() {
+    val base: ByteBuffer = ByteBuffer.allocate(4 * 4 * 4)
+    for (index: Int in 0 until base.capacity()) {
+      base.put(index.toByte())
+    }
+    base.flip()
+    val mip: ByteBuffer = ByteBuffer.allocate(2 * 2 * 4)
+    for (row: Int in 0 until 4 step 2) {
+      val band: ByteBuffer = base.slice(row * 4 * 4, 2 * 4 * 4)
+      FilamentEarthTextures.downsampleCloudRows(band, mip, sourceWidth = 4, sourceRows = 2, channels = 4, sourceOffset = 0)
+    }
+    assertArrayEquals(byteArrayOf(10, 11, 12, 13, 18, 19, 20, 21, 42, 43, 44, 45, 50, 51, 52, 53), mip.array())
   }
 
   @Test

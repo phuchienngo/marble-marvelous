@@ -596,17 +596,21 @@ internal class NasaClouds {
       val limit: Int = buffer.limit()
       buffer.limit(buffer.position() + faceBytes)
       try {
-        if (packedReader != null) {
-          packedReader.readFace(buffer)
-          return
-        }
-        while (buffer.hasRemaining()) {
-          if (channel.read(buffer) < 0) {
-            throw EOFException("Incomplete cloud cache face")
-          }
-        }
+        readBlocks(buffer)
       } finally {
         buffer.limit(limit)
+      }
+    }
+
+    fun readBlocks(buffer: ByteBuffer) {
+      if (packedReader != null) {
+        packedReader.readGroups(buffer)
+        return
+      }
+      while (buffer.hasRemaining()) {
+        if (channel.read(buffer) < 0) {
+          throw EOFException("Incomplete cloud cache face")
+        }
       }
     }
   }
