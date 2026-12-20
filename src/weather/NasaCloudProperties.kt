@@ -1,7 +1,7 @@
 package com.phuchienngo.marblemarvelous.weather
 
-import java.io.File
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.ByteBuffer
@@ -9,20 +9,24 @@ import kotlin.math.floor
 
 internal object NasaCloudProperties {
   enum class Product(val layer: String, val paletteAsset: String) {
-    HEIGHT("MODIS_Aqua_Cloud_Top_Height_Day", "weather/cloud_top_height.txt"),
-    OPTICAL_THICKNESS("MODIS_Aqua_Cloud_Optical_Thickness", "weather/cloud_optical_thickness.txt")
+    HEIGHT("MODIS_Aqua_Cloud_Top_Height_Day", "weather/cloud_top_height.bin"),
+    OPTICAL_THICKNESS("MODIS_Aqua_Cloud_Optical_Thickness", "weather/cloud_optical_thickness.bin")
   }
 
-  class Palette(lines: List<String>) {
-    private val entries: Map<Int, Int> = buildMap colors@{
-      for (line: String in lines) {
-        if (line.isBlank() || line.startsWith("#")) {
-          continue
+  // NASA GIBS v1.3 MODIS_VIIRS color maps. Four delta-coded planes store R, G, B and the bin midpoint.
+  class Palette(planes: ByteArray) {
+    private val entries: IntArray = IntArray(planes.size / Int.SIZE_BYTES)
+
+    init {
+      require(planes.size % Int.SIZE_BYTES == 0)
+      for (channel: Int in 0 until Int.SIZE_BYTES) {
+        var value: Int = 0
+        for (index: Int in entries.indices) {
+          value = (value + planes[channel * entries.size + index]) and 255
+          entries[index] = (entries[index] shl Byte.SIZE_BITS) or value
         }
-        val separator: Int = line.indexOf(' ')
-        put(line.substring(0, separator).toInt(16), line.substring(separator + 1).toInt())
       }
-      return@colors
+      entries.sort()
     }
 
     // Zero marks missing data. Encoded value 1 is a valid physical zero.
@@ -30,7 +34,14 @@ internal object NasaCloudProperties {
       if (argb.ushr(24) != 255) {
         return 0
       }
-      return entries[argb and 0xFFFFFF] ?: 0
+      val key: Int = argb shl Byte.SIZE_BITS
+      val index: Int = entries.binarySearch(key).inv()
+      // Valid measurements have a nonzero low byte, so a color match follows its zero-valued key.
+      return if (index in entries.indices && entries[index] ushr Byte.SIZE_BITS == key ushr Byte.SIZE_BITS) {
+        entries[index] and 255
+      } else {
+        0
+      }
     }
   }
 
@@ -42,35 +53,30 @@ internal object NasaCloudProperties {
   const val PACKED_BYTES: Int = FACE_BYTES / 2
   private const val ROW_BYTES: Int = FACE_SIZE * CHANNELS
   private const val ROWS_PER_GROUP: Int = 64
-  private const val PLANE_BYTES: Int = FACE_SIZE * ROWS_PER_GROUP
+  const val PLANE_BYTES: Int = FACE_SIZE * ROWS_PER_GROUP
   private const val PACKED_GROUP_BYTES: Int = 2 * PLANE_BYTES
   private const val GROUPS_PER_FACE: Int = FACE_SIZE / ROWS_PER_GROUP
   val PACKED_HEADER: ByteArray = byteArrayOf('N'.code.toByte(), 'C'.code.toByte(), 'P'.code.toByte(), 2)
 
   fun cacheFile(directory: File): File = File(directory, "nasa-cloud-properties-v1.rgba")
 
-  fun writePackedFace(
-    faceIndex: Int,
-    height: ByteBuffer?,
-    thickness: ByteBuffer?,
-    output: OutputStream
-  ) {
-    val group: ByteArray = ByteArray(PACKED_GROUP_BYTES)
+  fun writeProjectedFace(faceIndex: Int, observations: ByteBuffer, plane: ByteArray, output: OutputStream) {
     for (groupIndex: Int in 0 until GROUPS_PER_FACE) {
-      for (row: Int in 0 until ROWS_PER_GROUP) {
-        val y: Int = groupIndex * ROWS_PER_GROUP + row
-        val rowOffset: Int = row * FACE_SIZE
-        NasaClouds.forEachFaceRowSample(faceIndex, y, FACE_SIZE) sample@{ x: Int, lat: Double, lon: Double ->
-          val sourceX: Int = floor((lon + 180.0) * WIDTH / 360.0).toInt().mod(WIDTH)
-          val sourceY: Int = floor((90.0 - lat) * HEIGHT / 180.0).toInt().coerceIn(0, HEIGHT - 1)
-          val source: Int = sourceY * WIDTH + sourceX
-          val offset: Int = rowOffset + x
-          group[offset] = height?.get(source) ?: 0
-          group[PLANE_BYTES + offset] = thickness?.get(source) ?: 0
-          return@sample
-        }
+      projectPlane(faceIndex, groupIndex, observations, plane)
+      output.write(plane)
+    }
+  }
+
+  private fun projectPlane(faceIndex: Int, groupIndex: Int, observations: ByteBuffer, plane: ByteArray) {
+    for (row: Int in 0 until ROWS_PER_GROUP) {
+      val y: Int = groupIndex * ROWS_PER_GROUP + row
+      val rowOffset: Int = row * FACE_SIZE
+      NasaClouds.forEachFaceRowSample(faceIndex, y, FACE_SIZE) sample@{ x: Int, lat: Double, lon: Double ->
+        val sourceX: Int = floor((lon + 180.0) * WIDTH / 360.0).toInt().mod(WIDTH)
+        val sourceY: Int = floor((90.0 - lat) * HEIGHT / 180.0).toInt().coerceIn(0, HEIGHT - 1)
+        plane[rowOffset + x] = observations.get(sourceY * WIDTH + sourceX)
+        return@sample
       }
-      output.write(group)
     }
   }
 

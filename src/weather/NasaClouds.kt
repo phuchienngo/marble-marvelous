@@ -11,7 +11,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
-import java.io.BufferedReader
 import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
@@ -24,6 +23,8 @@ import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.ReadableByteChannel
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.zip.GZIPInputStream
@@ -86,29 +87,44 @@ internal class NasaClouds {
       return false
     }
     val size: Int = NasaCloudProperties.WIDTH * NasaCloudProperties.HEIGHT
-    return NasaRaster(size).use heightGrid@{ heightGrid: NasaRaster ->
-      val height: ByteBuffer? = downloadProperty(context, date, NasaCloudProperties.Product.HEIGHT, heightGrid.bytes)
-      return@heightGrid NasaRaster(size).use thicknessGrid@{ thicknessGrid: NasaRaster ->
-        val thickness: ByteBuffer? =
-          downloadProperty(context, date, NasaCloudProperties.Product.OPTICAL_THICKNESS, thicknessGrid.bytes)
-        return@thicknessGrid writePropertyCache(destination, date, height, thickness)
+    val plane: ByteArray = ByteArray(NasaCloudProperties.PLANE_BYTES)
+    return replaceCacheFile(destination, smallerThan = null) stageProperties@{ temporary: File ->
+      NasaCloudPropertyCache.start(temporary, date)
+      return@stageProperties NasaRaster(size).use propertyGrid@{ grid: NasaRaster ->
+        val heightBytes: Int =
+          writePropertyMember(context, date, NasaCloudProperties.Product.HEIGHT, grid.bytes, plane, temporary)
+        val thicknessBytes: Int =
+          writePropertyMember(context, date, NasaCloudProperties.Product.OPTICAL_THICKNESS, grid.bytes, plane, temporary)
+        if (heightBytes == 0 && thicknessBytes == 0) {
+          return@propertyGrid false
+        }
+        NasaCloudPropertyCache.finish(temporary, heightBytes, thicknessBytes)
+        return@propertyGrid true
       }
     }
   }
 
-  private suspend fun writePropertyCache(
-    destination: File,
+  private suspend fun writePropertyMember(
+    context: Context,
     date: LocalDate,
-    height: ByteBuffer?,
-    thickness: ByteBuffer?
-  ): Boolean {
-    if (height == null && thickness == null) {
-      return false
+    property: NasaCloudProperties.Product,
+    grid: ByteBuffer,
+    plane: ByteArray,
+    destination: File
+  ): Int {
+    val observations: ByteBuffer = downloadProperty(context, date, property, grid) ?: return 0
+    val start: Long = destination.length()
+    Files.newOutputStream(destination.toPath(), StandardOpenOption.APPEND).use writeMember@{ file: OutputStream ->
+      GZIPOutputStream(file).use projectFaces@{ output: GZIPOutputStream ->
+        for (faceIndex: Int in FACES.indices) {
+          currentCoroutineContext().ensureActive()
+          NasaCloudProperties.writeProjectedFace(faceIndex, observations, plane, output)
+        }
+        return@projectFaces
+      }
+      return@writeMember
     }
-    return writeCacheFile(destination, date, packedProperties = true, smallerThan = null) writeFace@{ index: Int, output: OutputStream ->
-      NasaCloudProperties.writePackedFace(index, height, thickness, output)
-      return@writeFace
-    }
+    return Math.toIntExact(destination.length() - start)
   }
 
   private suspend fun downloadProperty(
@@ -120,12 +136,9 @@ internal class NasaClouds {
     val width: Int = NasaCloudProperties.WIDTH
     val height: Int = NasaCloudProperties.HEIGHT
     val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(
-      context.assets
-        .open(property.paletteAsset)
-        .bufferedReader()
-        .use palette@{ reader: BufferedReader ->
-          return@palette reader.readLines()
-        }
+      context.assets.open(property.paletteAsset).use palette@{ input: InputStream ->
+        return@palette input.readBytes()
+      }
     )
     val scope: CoroutineContext = currentCoroutineContext()
     val success: Boolean = downloadCloudImage(context, date, property.layer, width, height) decode@{ file: File ->
@@ -311,9 +324,15 @@ internal class NasaClouds {
     directory: File,
     date: LocalDate,
     source: EquirectangularCloudSource
-  ): Boolean = writeCacheFile(cacheFile(directory), date, packedProperties = false, smallerThan = null) writeFace@{ faceIndex: Int, output: OutputStream ->
-    writeSmoothedRawFace(faceIndex, source, output)
-    return@writeFace
+  ): Boolean {
+    val rows: Array<ByteArray> = Array(FEATHER_ROW_COUNT) allocateRow@{ _: Int ->
+      return@allocateRow ByteArray(FACE)
+    }
+    val smoothedRow: ByteArray = ByteArray(FACE)
+    return writeCacheFile(cacheFile(directory), date, packedProperties = false, smallerThan = null) writeFace@{ faceIndex: Int, output: OutputStream ->
+      writeSmoothedRawFace(faceIndex, source, rows, smoothedRow, output)
+      return@writeFace
+    }
   }
 
   private suspend fun writeCacheFile(
@@ -322,24 +341,35 @@ internal class NasaClouds {
     packedProperties: Boolean,
     smallerThan: Long?,
     writeFace: (Int, OutputStream) -> Unit
+  ): Boolean = replaceCacheFile(destination, smallerThan) writeCache@{ temporary: File ->
+    FileOutputStream(temporary).use writeFile@{ file: FileOutputStream ->
+      if (packedProperties) {
+        file.write(NasaCloudProperties.PACKED_HEADER)
+      }
+      GZIPOutputStream(file).use writeFaces@{ outputStream: GZIPOutputStream ->
+        outputStream.write(date.toString().toByteArray(Charsets.US_ASCII))
+        for (faceIndex: Int in FACES.indices) {
+          currentCoroutineContext().ensureActive()
+          writeFace(faceIndex, outputStream)
+        }
+        outputStream.finish()
+        file.fd.sync()
+        return@writeFaces
+      }
+      return@writeFile
+    }
+    return@writeCache true
+  }
+
+  private suspend fun replaceCacheFile(
+    destination: File,
+    smallerThan: Long?,
+    write: suspend (File) -> Boolean
   ): Boolean {
     val temporary: File = File(destination.parentFile, destination.name + ".tmp")
     return try {
-      FileOutputStream(temporary).use writeFile@{ file: FileOutputStream ->
-        if (packedProperties) {
-          file.write(NasaCloudProperties.PACKED_HEADER)
-        }
-        GZIPOutputStream(file).use writeFaces@{ outputStream: GZIPOutputStream ->
-          outputStream.write(date.toString().toByteArray(Charsets.US_ASCII))
-          for (faceIndex: Int in FACES.indices) {
-            currentCoroutineContext().ensureActive()
-            writeFace(faceIndex, outputStream)
-          }
-          outputStream.finish()
-          file.fd.sync()
-          return@writeFaces
-        }
-        return@writeFile
+      if (!write(temporary)) {
+        return false
       }
       currentCoroutineContext().ensureActive()
       // Readers see the old file or the complete replacement.
@@ -415,50 +445,38 @@ internal class NasaClouds {
   private fun writeSmoothedRawFace(
     faceIndex: Int,
     source: EquirectangularCloudSource,
+    rows: Array<ByteArray>,
+    smoothedRow: ByteArray,
     outputStream: OutputStream
   ) {
-    var previousRow: ByteArray? = null
-    var currentRow: ByteArray = sampleCloudRow(faceIndex, py = 0, source)
-    var nextRow: ByteArray? =
-      if (FACE > 1) {
-        sampleCloudRow(faceIndex, py = 1, source)
-      } else {
-        null
-      }
-    val smoothedRow: ByteArray = ByteArray(FACE)
+    sampleCloudRow(faceIndex, 0, source, rows[0])
+    sampleCloudRow(faceIndex, 1, source, rows[1])
 
     for (py: Int in 0 until FACE) {
       smoothCloudRows(
-        previousRow = previousRow ?: currentRow,
-        currentRow = currentRow,
-        nextRow = nextRow ?: currentRow,
+        previousRow = rows[maxOf(0, py - 1) % FEATHER_ROW_COUNT],
+        currentRow = rows[py % FEATHER_ROW_COUNT],
+        nextRow = rows[minOf(FACE - 1, py + 1) % FEATHER_ROW_COUNT],
         outputRow = smoothedRow
       )
       outputStream.write(smoothedRow)
-
-      previousRow = currentRow
-      currentRow = nextRow ?: currentRow
       val nextY: Int = py + 2
-      nextRow =
-        if (nextY < FACE) {
-          sampleCloudRow(faceIndex, nextY, source)
-        } else {
-          null
-        }
+      if (nextY < FACE) {
+        sampleCloudRow(faceIndex, nextY, source, rows[nextY % FEATHER_ROW_COUNT])
+      }
     }
   }
 
   private fun sampleCloudRow(
     faceIndex: Int,
     py: Int,
-    source: EquirectangularCloudSource
-  ): ByteArray {
-    val row: ByteArray = ByteArray(FACE)
+    source: EquirectangularCloudSource,
+    row: ByteArray
+  ) {
     forEachFaceRowSample(faceIndex, py, FACE) sample@{ x: Int, latitude: Double, longitude: Double ->
       row[x] = source.sample(latitude, longitude).toByte()
       return@sample
     }
-    return row
   }
 
   internal class EquirectangularCloudSource(
@@ -664,6 +682,7 @@ internal class NasaClouds {
     private const val CACHE_HEADER_BYTES: Int = 10
     internal const val CACHE_FACE_BYTES: Int = FACE_COUNT * FACE * FACE
     private const val CACHE_COPY_BUFFER_BYTES: Int = 8192
+    private const val FEATHER_ROW_COUNT: Int = 3
     private const val GZIP_HEADER_FIRST_BYTE: Int = 0x1F
     private const val GZIP_HEADER_SECOND_BYTE: Int = 0x8B
     private const val MAX_LOOKBACK_DAYS: Long = 1L
@@ -839,6 +858,13 @@ internal class NasaClouds {
         val header: ByteArray = NasaCloudProperties.PACKED_HEADER
         buffered.mark(header.size)
         val prefix: ByteArray = buffered.readNBytes(header.size)
+        val split: Boolean = prefix.contentEquals(NasaCloudPropertyCache.MAGIC)
+        if (split) {
+          val payload: InputStream = NasaCloudPropertyCache.openPackedPayload(stream.channel, DataInputStream(buffered))
+          return@source DataInputStream(payload).use splitProperties@{ input: DataInputStream ->
+            return@splitProperties read(input, null, split)
+          }
+        }
         val packed: Boolean = prefix.contentEquals(header)
         if (!packed) {
           buffered.reset()

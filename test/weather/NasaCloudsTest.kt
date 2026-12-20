@@ -1,6 +1,7 @@
 package com.phuchienngo.marblemarvelous.weather
 
 import com.phuchienngo.marblemarvelous.space.AuroraActivityProvider
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -13,6 +14,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
 
@@ -121,8 +124,69 @@ class NasaCloudsTest {
   }
 
   @Test
+  fun reconstructsPairedAndSingleCloudPropertyPlanes() {
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val file: File = NasaCloudProperties.cacheFile(createCacheDirectory())
+    val sampleCount: Int = NasaCloudProperties.PACKED_BYTES / 2
+    val heights: ByteArray = ByteArray(sampleCount) height@{ index: Int ->
+      return@height ((index / 31) % 256).toByte()
+    }
+    val thicknesses: ByteArray = ByteArray(sampleCount) thickness@{ index: Int ->
+      return@thickness ((index / 71) % 256).toByte()
+    }
+    for ((height, thickness) in listOf(heights to thicknesses, heights to null, null to thicknesses)) {
+      writeSplitProperties(file, date, height, thickness)
+      val expected: ByteArray = ByteArray(NasaCloudProperties.FACE_BYTES)
+      for (sample in 0 until sampleCount) {
+        val offset: Int = sample * NasaCloudProperties.CHANNELS
+        NasaCloudProperties.writeMeasurement(expected, offset, height?.get(sample) ?: 0)
+        NasaCloudProperties.writeMeasurement(expected, offset + 2, thickness?.get(sample) ?: 0)
+      }
+      val restored: ByteBuffer = ByteBuffer.allocate(expected.size)
+      assertEquals(date, NasaClouds.readCache(file, restored, date))
+      assertArrayEquals(expected, restored.array())
+    }
+  }
+
+  @Test
+  fun rejectsCloudPropertyPlanesWithADamagedGzipTrailer() {
+    val date: LocalDate = LocalDate.of(2026, 7, 11)
+    val file: File = NasaCloudProperties.cacheFile(createCacheDirectory())
+    writeSplitProperties(file, date, null, ByteArray(NasaCloudProperties.PACKED_BYTES / 2))
+    RandomAccessFile(file, "rw").use corruptCrc@{ output: RandomAccessFile ->
+      output.seek(output.length() - 8)
+      output.writeInt(0)
+      return@corruptCrc
+    }
+    val restored: ByteBuffer = ByteBuffer.allocate(NasaCloudProperties.FACE_BYTES)
+    assertNull(NasaClouds.readCache(file, restored, date))
+    assertEquals(0, restored.position())
+  }
+
+  private fun writeSplitProperties(file: File, date: LocalDate, height: ByteArray?, thickness: ByteArray?) {
+    NasaCloudPropertyCache.start(file, date)
+    val heightBytes: Int = appendPlane(file, height)
+    val thicknessBytes: Int = appendPlane(file, thickness)
+    NasaCloudPropertyCache.finish(file, heightBytes, thicknessBytes)
+  }
+
+  private fun appendPlane(file: File, samples: ByteArray?): Int {
+    if (samples == null) {
+      return 0
+    }
+    val before: Long = file.length()
+    GZIPOutputStream(Files.newOutputStream(file.toPath(), StandardOpenOption.APPEND)).use writePlane@{ output: GZIPOutputStream ->
+      output.write(samples)
+      return@writePlane
+    }
+    return Math.toIntExact(file.length() - before)
+  }
+
+  @Test
   fun distinguishesMissingCloudPropertiesFromMeasuredZero() {
-    val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(listOf("# Color and measurement", "ff0000 1", "660077 255"))
+    val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(
+      byteArrayOf(0xFF.toByte(), 0x67, 0, 0, 0, 0x77, 1, 0xFE.toByte())
+    )
     assertEquals(0, palette.decode(0x00FF0000))
     assertEquals(0, palette.decode(0xFF000000.toInt()))
     assertEquals(1, palette.decode(0xFFFF0000.toInt()))
