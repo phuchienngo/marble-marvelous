@@ -25,7 +25,6 @@ import java.nio.channels.Channels
 import java.nio.channels.ReadableByteChannel
 import java.time.LocalDate
 import java.time.ZoneOffset
-import java.util.BitSet
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.net.ssl.HttpsURLConnection
@@ -85,8 +84,23 @@ internal class NasaClouds {
       packCurrentProperties(destination, date)
       return false
     }
-    val height: ByteArray? = downloadProperty(context, date, NasaCloudProperties.Product.HEIGHT)
-    val thickness: ByteArray? = downloadProperty(context, date, NasaCloudProperties.Product.OPTICAL_THICKNESS)
+    val size: Int = NasaCloudProperties.WIDTH * NasaCloudProperties.HEIGHT
+    return NasaRaster(size).use heightGrid@{ heightGrid: NasaRaster ->
+      val height: ByteBuffer? = downloadProperty(context, date, NasaCloudProperties.Product.HEIGHT, heightGrid.bytes)
+      return@heightGrid NasaRaster(size).use thicknessGrid@{ thicknessGrid: NasaRaster ->
+        val thickness: ByteBuffer? =
+          downloadProperty(context, date, NasaCloudProperties.Product.OPTICAL_THICKNESS, thicknessGrid.bytes)
+        return@thicknessGrid writePropertyCache(destination, date, height, thickness)
+      }
+    }
+  }
+
+  private suspend fun writePropertyCache(
+    destination: File,
+    date: LocalDate,
+    height: ByteBuffer?,
+    thickness: ByteBuffer?
+  ): Boolean {
     if (height == null && thickness == null) {
       return false
     }
@@ -99,8 +113,9 @@ internal class NasaClouds {
   private suspend fun downloadProperty(
     context: Context,
     date: LocalDate,
-    property: NasaCloudProperties.Product
-  ): ByteArray? {
+    property: NasaCloudProperties.Product,
+    result: ByteBuffer
+  ): ByteBuffer? {
     val width: Int = NasaCloudProperties.WIDTH
     val height: Int = NasaCloudProperties.HEIGHT
     val palette: NasaCloudProperties.Palette = NasaCloudProperties.Palette(
@@ -111,13 +126,12 @@ internal class NasaClouds {
           return@palette reader.readLines()
         }
     )
-    val result: ByteArray = ByteArray(width * height)
     val scope: CoroutineContext = currentCoroutineContext()
     val success: Boolean = downloadCloudImage(context, date, property.layer, width, height) decode@{ file: File ->
       return@decode NasaCloudImageRows.read(file, width, height, null) row@{ y: Int, pixels: IntArray ->
         scope.ensureActive()
         for (x: Int in pixels.indices) {
-          result[y * width + x] = palette.decode(pixels[x]).toByte()
+          result.put(y * width + x, palette.decode(pixels[x]).toByte())
         }
         return@row
       }
@@ -125,8 +139,11 @@ internal class NasaClouds {
     if (!success) {
       return null
     }
-    val measurements: Int = result.count measured@{ value: Byte ->
-      return@measured value.toInt() != 0
+    var measurements: Int = 0
+    for (pixel: Int in 0 until result.limit()) {
+      if (result.get(pixel).toInt() != 0) {
+        measurements++
+      }
     }
     Log.i(TAG, "Decoded ${property.layer} for $date ($measurements pixels)")
     return if (measurements == 0) {
@@ -144,8 +161,17 @@ internal class NasaClouds {
       Log.i(TAG, "Reusing complete NASA cloud cache for $observationDate")
       return false
     }
-    val encodedClouds: ByteArray = ByteArray(SOURCE_PIXEL_COUNT)
-    val observations: BitSet = BitSet(SOURCE_PIXEL_COUNT)
+    return NasaRaster(SOURCE_PIXEL_COUNT).use grid@{ observations: NasaRaster ->
+      return@grid generateCoverage(context, observationDate, observations.bytes)
+    }
+  }
+
+  private suspend fun generateCoverage(
+    context: Context,
+    observationDate: LocalDate,
+    encodedClouds: ByteBuffer
+  ): Boolean {
+    val observations: CloudObservationMerge = CloudObservationMerge(encodedClouds)
     var coveredPixels = 0
 
     dates@ for (daysAgo: Long in 0L..MAX_LOOKBACK_DAYS) {
@@ -153,12 +179,11 @@ internal class NasaClouds {
       for (layer: String in CLOUD_LAYERS) {
         currentCoroutineContext().ensureActive()
         val scope: CoroutineContext = currentCoroutineContext()
-        observations.clear()
         val success: Boolean = downloadCloudImage(context, date, layer, SOURCE_WIDTH, SOURCE_HEIGHT) decode@{ file: File ->
-          return@decode mergeCloudImage(encodedClouds, observations) image@{ rollback: () -> Unit ->
+          return@decode observations.readImage image@{ rollback: () -> Unit ->
             return@image NasaCloudImageRows.read(file, SOURCE_WIDTH, SOURCE_HEIGHT, rollback) row@{ y: Int, pixels: IntArray ->
               scope.ensureActive()
-              mergeCloudRow(encodedClouds, pixels, y * SOURCE_WIDTH, observations)
+              observations.mergeRow(pixels, y * SOURCE_WIDTH)
               return@row
             }
           }
@@ -166,7 +191,7 @@ internal class NasaClouds {
         if (!success) {
           continue
         }
-        coveredPixels += observations.cardinality()
+        coveredPixels += observations.commit()
         Log.i(TAG, "Merged $layer for $date (${coveragePercent(coveredPixels)}% coverage)")
         if (hasCoverage(coveredPixels, TARGET_COVERAGE_PERMILLE)) {
           break@dates
@@ -438,12 +463,12 @@ internal class NasaClouds {
   internal class EquirectangularCloudSource(
     private val width: Int,
     private val height: Int,
-    private val encodedClouds: ByteArray
+    private val encodedClouds: ByteBuffer
   ) {
     init {
       require(width > 0)
       require(height > 0)
-      require(encodedClouds.size == width * height)
+      require(encodedClouds.limit() == width * height)
     }
 
     fun sample(
@@ -471,7 +496,66 @@ internal class NasaClouds {
     private fun valueAt(
       x: Int,
       y: Int
-    ): Double = COVERAGE_BY_OBSERVATION[encodedClouds[y * width + x].toInt()].toDouble()
+    ): Double = COVERAGE_BY_OBSERVATION[encodedClouds.get(y * width + x).toInt()].toDouble()
+  }
+
+  internal class CloudObservationMerge(private val observations: ByteBuffer) {
+    private var pendingCount: Int = 0
+    private var firstPending: Int = observations.limit()
+
+    fun readImage(decode: (() -> Unit) -> Boolean): Boolean {
+      var complete = false
+      try {
+        complete = decode(::rollback)
+        return complete
+      } finally {
+        if (!complete) {
+          rollback()
+        }
+      }
+    }
+
+    fun mergeRow(nasaPixels: IntArray, rowOffset: Int) {
+      require(rowOffset >= 0)
+      require(nasaPixels.size <= observations.limit() - rowOffset)
+      for (column: Int in nasaPixels.indices) {
+        val destination: Int = rowOffset + column
+        if (observations.get(destination).toInt() != 0) {
+          continue
+        }
+        val percentage: Int = decodeCloudPercentage(nasaPixels[column]) ?: continue
+        // The high bit marks observations added by the current image until it passes validation.
+        observations.put(destination, ((percentage + ENCODED_OFFSET) or PENDING_OBSERVATION).toByte())
+        pendingCount++
+        firstPending = minOf(firstPending, destination)
+      }
+    }
+
+    fun commit(): Int = finish(keep = true)
+
+    private fun rollback() {
+      finish(keep = false)
+    }
+
+    private fun finish(keep: Boolean): Int {
+      val count: Int = pendingCount
+      var index: Int = firstPending
+      while (pendingCount > 0) {
+        val encoded: Int = observations.get(index).toInt()
+        if (encoded < 0) {
+          val value: Byte = if (keep) {
+            (encoded and OBSERVATION_VALUE_MASK).toByte()
+          } else {
+            0
+          }
+          observations.put(index, value)
+          pendingCount--
+        }
+        index++
+      }
+      firstPending = observations.limit()
+      return count
+    }
   }
 
   private enum class CloudImageAttempt {
@@ -575,6 +659,8 @@ internal class NasaClouds {
     private const val MAX_CLOUD_BYTE: Int = 255
     private const val PERCENT_ROUNDING: Int = MAX_CLOUD_PERCENT / 2
     private const val ENCODED_OFFSET: Int = 1
+    private const val PENDING_OBSERVATION: Int = 0x80
+    private const val OBSERVATION_VALUE_MASK: Int = 0x7F
     // Store NASA's 101 coverage values in one byte and restore the same
     // 8-bit coverage before interpolating. Observation zero marks missing data.
     private val COVERAGE_BY_OBSERVATION: IntArray =
@@ -785,59 +871,14 @@ internal class NasaClouds {
       }
     }
 
-    // Only newly filled pixels need undoing if a PNG stops decoding mid-image.
-    internal fun mergeCloudImage(
-      encodedClouds: ByteArray,
-      observations: BitSet,
-      decode: (() -> Unit) -> Boolean
-    ): Boolean {
-      val rollback: () -> Unit = rollbackLayer@{
-        var index: Int = observations.nextSetBit(0)
-        while (index >= 0) {
-          encodedClouds[index] = 0
-          index = observations.nextSetBit(index + 1)
-        }
-        observations.clear()
-        return@rollbackLayer
-      }
-      var complete: Boolean = false
-      try {
-        complete = decode(rollback)
-        return complete
-      } finally {
-        if (!complete) {
-          rollback()
-        }
-      }
-    }
-
-    internal fun mergeCloudRow(
-      encodedClouds: ByteArray,
-      nasaPixels: IntArray,
-      rowOffset: Int,
-      observations: BitSet
-    ) {
-      require(rowOffset >= 0)
-      require(rowOffset + nasaPixels.size <= encodedClouds.size)
-      for (column: Int in nasaPixels.indices) {
-        val destination: Int = rowOffset + column
-        if (encodedClouds[destination].toInt() != 0) {
-          continue
-        }
-        val percentage: Int = decodeCloudPercentage(nasaPixels[column]) ?: continue
-        encodedClouds[destination] = (percentage + ENCODED_OFFSET).toByte()
-        observations.set(destination)
-      }
-    }
-
     internal fun fillMissingPixels(
-      encodedClouds: ByteArray,
+      encodedClouds: ByteBuffer,
       width: Int,
       height: Int
     ): Boolean {
       require(width > 0)
       require(height > 0)
-      require(encodedClouds.size == width * height)
+      require(encodedClouds.limit() == width * height)
 
       for (row: Int in 0 until height) {
         val rowStart: Int = row * width
@@ -845,16 +886,16 @@ internal class NasaClouds {
         fillRangeForward(encodedClouds, rowStart + width - 1, rowStart - 1, step = -1)
       }
       for (column: Int in 0 until width) {
-        fillRangeForward(encodedClouds, column, encodedClouds.size, step = width)
+        fillRangeForward(encodedClouds, column, encodedClouds.limit(), step = width)
         fillRangeForward(
           encodedClouds,
-          encodedClouds.size - width + column,
+          encodedClouds.limit() - width + column,
           column - width,
           step = -width
         )
       }
-      for (encodedCloud: Byte in encodedClouds) {
-        if (encodedCloud.toInt() == 0) {
+      for (index: Int in 0 until encodedClouds.limit()) {
+        if (encodedClouds.get(index).toInt() == 0) {
           return false
         }
       }
@@ -862,7 +903,7 @@ internal class NasaClouds {
     }
 
     private fun fillRangeForward(
-      values: ByteArray,
+      values: ByteBuffer,
       start: Int,
       endExclusive: Int,
       step: Int
@@ -873,10 +914,10 @@ internal class NasaClouds {
         (step > 0 && index < endExclusive) ||
           (step < 0 && index > endExclusive)
       ) {
-        val value: Byte = values[index]
+        val value: Byte = values.get(index)
         if (value.toInt() == 0) {
           if (lastObserved.toInt() != 0) {
-            values[index] = lastObserved
+            values.put(index, lastObserved)
           }
         } else {
           lastObserved = value

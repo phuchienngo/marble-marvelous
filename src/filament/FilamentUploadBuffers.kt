@@ -1,7 +1,7 @@
 package com.phuchienngo.marblemarvelous.filament
 
 import android.os.SharedMemory
-import android.system.ErrnoException
+import com.phuchienngo.marblemarvelous.utils.SharedBuffers
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
@@ -44,7 +44,7 @@ internal object FilamentUploadBuffers {
 
   class Upload(length: Int) : AutoCloseable {
     private var ownedMapping: ByteBuffer? = if (length >= MAPPED_UPLOAD_MIN_BYTES) {
-      map(length)
+      SharedBuffers.map("Marble texture upload", length)
     } else {
       null
     }
@@ -73,18 +73,6 @@ internal object FilamentUploadBuffers {
       val mapping: ByteBuffer = ownedMapping ?: return
       ownedMapping = null
       SharedMemory.unmap(mapping)
-    }
-  }
-
-  // Mapped upload pages can leave the process as soon as Filament releases them.
-  // On Android, allocateDirect uses memory managed by the runtime's GC.
-  private fun map(length: Int): ByteBuffer? {
-    return try {
-      SharedMemory.create("Marble texture upload", length).use mapping@{ memory: SharedMemory ->
-        return@mapping memory.mapReadWrite()
-      }
-    } catch (_: ErrnoException) {
-      null
     }
   }
 

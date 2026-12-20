@@ -13,7 +13,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
-import java.util.BitSet
 import java.util.Base64
 import java.util.zip.GZIPOutputStream
 
@@ -188,10 +187,10 @@ class NasaCloudsTest {
     val nasaPixels: IntArray =
       intArrayOf(FULL_CLOUD_COLOR, MEDIUM_CLOUD_COLOR, TRANSPARENT_NO_DATA)
 
-    val observations: BitSet = BitSet(3)
-    NasaClouds.mergeCloudRow(encodedClouds, nasaPixels, rowOffset = 0, observations = observations)
+    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(ByteBuffer.wrap(encodedClouds))
+    observations.mergeRow(nasaPixels, rowOffset = 0)
 
-    assertEquals(1, observations.cardinality())
+    assertEquals(1, observations.commit())
     assertEquals(FULL_CLOUD_ENCODED, encodedClouds[0])
     assertEquals(EXISTING_CLOUD_ENCODED, encodedClouds[1])
     assertEquals(NO_DATA_ENCODED, encodedClouds[2])
@@ -200,13 +199,30 @@ class NasaCloudsTest {
   @Test
   fun discardsAnIncompleteObservationBeforeTryingTheNextImage() {
     val cloud: ByteArray = byteArrayOf(0, EXISTING_CLOUD_ENCODED, 0)
-    val observations: BitSet = BitSet(cloud.size)
-    assertFalse(NasaClouds.mergeCloudImage(cloud, observations) incomplete@{ _: () -> Unit ->
-      NasaClouds.mergeCloudRow(cloud, intArrayOf(FULL_CLOUD_COLOR), 0, observations)
+    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(ByteBuffer.wrap(cloud))
+    assertFalse(observations.readImage incomplete@{ _: () -> Unit ->
+      observations.mergeRow(intArrayOf(FULL_CLOUD_COLOR), rowOffset = 0)
       return@incomplete false
     })
     assertEquals(listOf(NO_DATA_ENCODED, EXISTING_CLOUD_ENCODED, NO_DATA_ENCODED), cloud.toList())
-    assertTrue(observations.isEmpty)
+    assertEquals(0, observations.commit())
+  }
+
+  @Test
+  fun retriesAnImageWithoutErasingCommittedObservations() {
+    val cloud: ByteBuffer = ByteBuffer.allocateDirect(3)
+    cloud.put(1, EXISTING_CLOUD_ENCODED)
+    val observations: NasaClouds.CloudObservationMerge = NasaClouds.CloudObservationMerge(cloud)
+    assertTrue(observations.readImage fallback@{ rewind: () -> Unit ->
+      observations.mergeRow(intArrayOf(FULL_CLOUD_COLOR), rowOffset = 0)
+      rewind()
+      observations.mergeRow(intArrayOf(FULL_CLOUD_COLOR), rowOffset = 2)
+      return@fallback true
+    })
+    assertEquals(1, observations.commit())
+    assertEquals(NO_DATA_ENCODED, cloud.get(0))
+    assertEquals(EXISTING_CLOUD_ENCODED, cloud.get(1))
+    assertEquals(FULL_CLOUD_ENCODED, cloud.get(2))
   }
 
   @Test
@@ -235,7 +251,7 @@ class NasaCloudsTest {
         FULL_CLOUD_ENCODED
       )
 
-    assertTrue(NasaClouds.fillMissingPixels(encodedClouds, width = 3, height = 2))
+    assertTrue(NasaClouds.fillMissingPixels(ByteBuffer.wrap(encodedClouds), width = 3, height = 2))
     assertEquals(
       listOf(
         LOW_CLOUD_ENCODED,
@@ -255,8 +271,7 @@ class NasaCloudsTest {
       NasaClouds.EquirectangularCloudSource(
         width = 4,
         height = 2,
-        encodedClouds =
-          byteArrayOf(11, 21, 31, 41, 51, 61, 71, 81)
+        encodedClouds = ByteBuffer.wrap(byteArrayOf(11, 21, 31, 41, 51, 61, 71, 81))
       )
 
     assertEquals(26, source.sample(latDeg = 45.0, lonDeg = -135.0))
@@ -269,7 +284,7 @@ class NasaCloudsTest {
       return@encodeObservation (percentage + 1).toByte()
     }
     val source: NasaClouds.EquirectangularCloudSource =
-      NasaClouds.EquirectangularCloudSource(width = observations.size, height = 1, encodedClouds = observations)
+      NasaClouds.EquirectangularCloudSource(width = observations.size, height = 1, encodedClouds = ByteBuffer.wrap(observations))
 
     for (percentage: Int in observations.indices) {
       val longitude: Double = -180.0 + (percentage + 0.5) * 360.0 / observations.size

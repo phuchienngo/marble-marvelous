@@ -51,8 +51,8 @@ internal object NasaCloudProperties {
 
   fun writePackedFace(
     faceIndex: Int,
-    height: ByteArray?,
-    thickness: ByteArray?,
+    height: ByteBuffer?,
+    thickness: ByteBuffer?,
     output: OutputStream
   ) {
     val group: ByteArray = ByteArray(PACKED_GROUP_BYTES)
