@@ -49,6 +49,13 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     private var waitForCachedWeather: Boolean = false
     private var isDestroyed = false
     private var isVisible = false
+    private val releaseHiddenSurface: Runnable = Runnable releaseSurface@{
+      if (!isVisible) {
+        attachedGeneration = null
+        detachSurface()
+      }
+      return@releaseSurface
+    }
     private val releaseHiddenRenderer: Runnable = Runnable releaseHidden@{
       if (!isVisible) {
         waitForCachedWeather = waitForCachedWeather || renderer?.hasWeather() == true
@@ -93,6 +100,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       renderHandler.post destroySurface@{
         lastSurface = null
         attachedGeneration = null
+        renderHandler.removeCallbacks(releaseHiddenSurface)
         stopFrameLoop()
         detachSurface()
         return@destroySurface
@@ -103,13 +111,14 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     override fun onVisibilityChanged(visible: Boolean) {
       super.onVisibilityChanged(visible)
       renderHandler.post changeVisibility@{
+        renderHandler.removeCallbacks(releaseHiddenSurface)
         renderHandler.removeCallbacks(releaseHiddenRenderer)
         isVisible = visible
         renderer?.setPaused(!visible)
         if (visible) {
           frameFailed = false
           val surface: WallpaperSurface? = lastSurface
-          if (renderer == null && surface != null) {
+          if (attachedGeneration == null && surface != null) {
             updateSurface(surface)
           }
         } else {
@@ -127,6 +136,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
         isDestroyed = true
         lastSurface = null
         stopFrameLoop()
+        renderHandler.removeCallbacks(releaseHiddenSurface)
         renderHandler.removeCallbacks(releaseHiddenRenderer)
         refreshRegistration.close()
         refreshScope.cancel()
@@ -314,7 +324,13 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
         attachedGeneration == surfaceGeneration && isVisible && renderer != null
 
     private fun scheduleHiddenRelease() {
-      if (!isVisible && renderer != null && !renderHandler.hasCallbacks(releaseHiddenRenderer)) {
+      if (isVisible || renderer == null) {
+        return
+      }
+      if (attachedGeneration != null && !renderHandler.hasCallbacks(releaseHiddenSurface)) {
+        renderHandler.postDelayed(releaseHiddenSurface, HIDDEN_SURFACE_DELAY_MILLIS)
+      }
+      if (!renderHandler.hasCallbacks(releaseHiddenRenderer)) {
         renderHandler.postDelayed(releaseHiddenRenderer, HIDDEN_RENDERER_DELAY_MILLIS)
       }
     }
@@ -356,6 +372,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
 
   companion object {
     private const val CLEAR_SURFACE_FRAME_RATE: Float = 0.0f
+    private const val HIDDEN_SURFACE_DELAY_MILLIS: Long = 200L
     private const val HIDDEN_RENDERER_DELAY_MILLIS: Long = 30_000L
     private const val MILLIS_PER_SECOND: Long = 1000L
     private const val TAG: String = "FilamentWallpaper"
