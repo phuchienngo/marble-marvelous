@@ -27,6 +27,7 @@ constructor(
 
   @SuppressLint("MissingPermission")
   @Suppress("ktlint:momo-kotlin-convention:no-scope-functions") // SharedPreferences.Editor.apply is an Android API.
+  @Synchronized
   fun lastKnown(): GeoLocation {
     if (!LocationPermissions.isGranted(context)) {
       return getFallbackLocation()

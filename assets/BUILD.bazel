@@ -1,5 +1,8 @@
 package(default_visibility = ["//visibility:public"])
 
+# All three wallpapers use the imported cloud map when it is available.
+_unused_cloud_fallback = ["earth/clouds.ktx"] if glob(["astronomy/clouds.ktx"], allow_empty = True) else []
+
 # Assets live in their own package so rules_android derives the packaged asset
 # directory from the target's package name (the `else` branch of
 # _get_unique_assets_dirs in rules_android's busybox.bzl) instead of trying to
@@ -7,5 +10,5 @@ package(default_visibility = ["//visibility:public"])
 # assets directly, with no custom symlink rule.
 filegroup(
     name = "assets",
-    srcs = glob(["**/*"], exclude = ["BUILD.bazel"]),
+    srcs = glob(["**/*"], exclude = ["BUILD.bazel"] + _unused_cloud_fallback),
 )

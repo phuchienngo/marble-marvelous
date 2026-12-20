@@ -1,5 +1,7 @@
 package com.phuchienngo.marblemarvelous.filament
 
+import android.os.Handler
+import android.os.HandlerThread
 import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.Choreographer
@@ -10,15 +12,14 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.android.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 @AndroidEntryPoint(WallpaperService::class)
 open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
-  private val rendererCleanup: FilamentRendererCleanup = FilamentRendererCleanup(Dispatchers.IO)
   internal open val style: EarthStyle = EarthStyle.SEASONAL
 
   @Inject
@@ -32,15 +33,19 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
   private inner class FilamentWallpaperEngine :
     Engine(),
     Choreographer.FrameCallback {
+    private val renderThread: HandlerThread = HandlerThread(RENDER_THREAD_NAME)
+    private val renderHandler: Handler
+    private val refreshScope: CoroutineScope
+    // Android invalidates the surface on its callback thread before the render thread detaches it.
+    @Volatile
+    private var surfaceGeneration: Int = 0
+    private var attachedGeneration: Int? = null
     private var renderer: FilamentEarthRenderer? = null
     private var frameScheduled = false
     private var frameFailed = false
     private var loadedRevision: Int? = null
     private var isDestroyed = false
-    private var isSurfaceReady = false
     private var isVisible = false
-    private val refreshScope: CoroutineScope =
-      CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val refreshRegistration: WallpaperRefreshRegistration =
       WallpaperRefreshRegistration(
         start = ::startRefresh,
@@ -48,62 +53,82 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       )
     private var refreshJob: Job? = null
 
+    init {
+      renderThread.start()
+      renderHandler = Handler(renderThread.looper)
+      refreshScope = CoroutineScope(
+        SupervisorJob() + renderHandler.asCoroutineDispatcher(RENDER_THREAD_NAME).immediate
+      )
+    }
+
     @Suppress("ktlint:momo-kotlin-convention:require-named-args-on-boolean-literal-calls")
     override fun onCreate(surfaceHolder: SurfaceHolder) {
       super.onCreate(surfaceHolder)
       setTouchEventsEnabled(false)
     }
 
-    override fun onSurfaceCreated(holder: SurfaceHolder) {
-      super.onSurfaceCreated(holder)
-      isSurfaceReady = true
-      attachSurface(holder)
-    }
-
     override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
       super.onSurfaceChanged(holder, format, width, height)
-      isSurfaceReady = true
-      frameFailed = false
-      val currentRenderer: FilamentEarthRenderer = attachSurface(holder) ?: return
-      currentRenderer.resize(width, height)
-      setSurfaceFrameRate(holder.surface, TARGET_FPS.toFloat())
-      renderOnce()
-      updateFrameLoop()
+      val surface: Surface = holder.surface
+      val generation: Int = surfaceGeneration
+      val preview: Boolean = isPreview
+      renderHandler.post changeSurface@{
+        updateSurface(surface, generation, width, height, preview)
+        return@changeSurface
+      }
     }
 
     override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) {
       super.onSurfaceRedrawNeeded(holder)
-      renderOnce()
+      renderHandler.post redrawSurface@{
+        renderOnce()
+        return@redrawSurface
+      }
     }
 
     override fun onSurfaceDestroyed(holder: SurfaceHolder) {
-      isSurfaceReady = false
-      stopFrameLoop()
+      surfaceGeneration++
       clearSurfaceFrameRate(holder.surface)
-      // Keep the Filament engine (and its textures/meshes) alive across surface
-      // loss; only the surface-bound swap chain is released here so a later
-      // onSurfaceCreated can reattach without reloading assets.
-      detachSurface()
+      renderHandler.post destroySurface@{
+        attachedGeneration = null
+        stopFrameLoop()
+        detachSurface()
+        return@destroySurface
+      }
       super.onSurfaceDestroyed(holder)
     }
 
     override fun onVisibilityChanged(visible: Boolean) {
       super.onVisibilityChanged(visible)
-      isVisible = visible
-      renderer?.setPaused(!visible)
-      if (visible) {
-        frameFailed = false
+      renderHandler.post changeVisibility@{
+        isVisible = visible
+        renderer?.setPaused(!visible)
+        if (visible) {
+          frameFailed = false
+        }
+        refreshRegistration.updateVisibility(visible && renderer != null)
+        updateFrameLoop()
+        return@changeVisibility
       }
-      refreshRegistration.updateVisibility(visible && renderer != null)
-      updateFrameLoop()
     }
 
     override fun onDestroy() {
-      isDestroyed = true
-      stopFrameLoop()
-      refreshRegistration.close()
-      refreshScope.cancel()
-      destroyRenderer()
+      surfaceGeneration++
+      renderHandler.post destroyEngine@{
+        isDestroyed = true
+        stopFrameLoop()
+        refreshRegistration.close()
+        refreshScope.cancel()
+        try {
+          renderer?.destroy()
+        } catch (throwable: Throwable) {
+          Log.e(TAG, "Failed to destroy Filament renderer", throwable)
+        } finally {
+          renderer = null
+          renderThread.quitSafely()
+        }
+        return@destroyEngine
+      }
       super.onDestroy()
     }
 
@@ -117,7 +142,38 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
       }
     }
 
-    private fun ensureRenderer(): FilamentEarthRenderer? {
+    private fun updateSurface(
+      surface: Surface,
+      generation: Int,
+      width: Int,
+      height: Int,
+      preview: Boolean
+    ) {
+      if (isDestroyed || generation != surfaceGeneration || !surface.isValid) {
+        return
+      }
+      frameFailed = false
+      val currentRenderer: FilamentEarthRenderer = ensureRenderer(preview) ?: return
+      if (generation != surfaceGeneration || !surface.isValid) {
+        return
+      }
+      try {
+        currentRenderer.attachSurface(surface)
+        currentRenderer.resize(width, height)
+        setSurfaceFrameRate(surface, TARGET_FPS.toFloat())
+        attachedGeneration = generation
+      } catch (throwable: Throwable) {
+        Log.e(TAG, "Failed to attach Filament surface", throwable)
+        attachedGeneration = null
+        stopFrameLoop()
+        detachSurface()
+        return
+      }
+      renderOnce()
+      updateFrameLoop()
+    }
+
+    private fun ensureRenderer(preview: Boolean): FilamentEarthRenderer? {
       val existingRenderer: FilamentEarthRenderer? = renderer
       if (existingRenderer != null) {
         return existingRenderer
@@ -126,7 +182,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
         val newRenderer: FilamentEarthRenderer =
           FilamentEarthRenderer(
             context = applicationContext,
-            isPreview = isPreview,
+            isPreview = preview,
             style = style,
             userLocation = userLocationEarth
           )
@@ -136,22 +192,6 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
         newRenderer
       } catch (throwable: Throwable) {
         Log.e(TAG, "Failed to create Filament renderer", throwable)
-        null
-      }
-    }
-
-    private fun attachSurface(holder: SurfaceHolder): FilamentEarthRenderer? {
-      val surface: Surface = holder.surface
-      if (!surface.isValid) {
-        return null
-      }
-      val currentRenderer: FilamentEarthRenderer = ensureRenderer() ?: return null
-      return try {
-        currentRenderer.attachSurface(surface)
-        currentRenderer.setPaused(!isVisible)
-        currentRenderer
-      } catch (throwable: Throwable) {
-        Log.e(TAG, "Failed to attach surface to Filament renderer", throwable)
         null
       }
     }
@@ -256,16 +296,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
     }
 
     private fun canRender(): Boolean =
-      !isDestroyed && !frameFailed && isSurfaceReady && isVisible && renderer != null
-
-    private fun destroyRenderer() {
-      val currentRenderer: FilamentEarthRenderer = renderer ?: return
-      renderer = null
-      rendererCleanup.submit destroyRenderer@{
-        currentRenderer.destroy()
-        return@destroyRenderer
-      }
-    }
+      !isDestroyed && !frameFailed && attachedGeneration == surfaceGeneration && isVisible && renderer != null
 
     private fun setSurfaceFrameRate(surface: Surface, frameRate: Float) {
       if (!surface.isValid) {
@@ -285,6 +316,7 @@ open class FilamentWallpaperService : Hilt_FilamentWallpaperService() {
   companion object {
     private const val CLEAR_SURFACE_FRAME_RATE: Float = 0.0f
     private const val MILLIS_PER_SECOND: Long = 1000L
+    private const val RENDER_THREAD_NAME: String = "MarbleRenderer"
     private const val TAG: String = "FilamentWallpaper"
     private const val TARGET_FPS: Int = 18
     private const val FRAME_INTERVAL_MILLIS: Long = MILLIS_PER_SECOND / TARGET_FPS

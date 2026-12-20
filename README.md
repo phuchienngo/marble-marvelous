@@ -224,9 +224,8 @@ renderer keeps the last valid cache.
 - The wallpaper service renders through Android `Choreographer`, scheduling
   the next frame `postFrameCallbackDelayed` to keep the ~18 FPS idle target
   without extra vsync wake-ups.
-- Rendering stops when the wallpaper is not visible; the Filament engine is
-  paused rather than destroyed, and cloud/aurora refresh coroutines are
-  cancelled on visibility loss.
+- Rendering and cloud/aurora refresh coroutines stop when the wallpaper is hidden.
+  Each renderer is created, used, and destroyed on its own thread.
 - The engine and its GPU resources are retained across surface loss
   (lock/unlock, app switches) — only the swap chain is recreated — and the
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an

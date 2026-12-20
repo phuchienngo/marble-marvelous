@@ -182,12 +182,9 @@ internal class FilamentEarthRenderer(
     val currentSwapChain: SwapChain = swapChain ?: return
     swapChain = null
     attachedSurface = null
-    // The frame loop is already stopped before this runs, so just release the
-    // swap chain. We intentionally do NOT flushAndWait() here: blocking the main
-    // thread while the OS is tearing down the Surface risks an ANR. Filament
-    // sequences the swap-chain teardown on its own backend thread. The engine's
-    // pause state (set on visibility change) is left untouched.
     engine.destroySwapChain(currentSwapChain)
+    // Submit the teardown even when there is no next frame.
+    engine.flush()
   }
 
   fun resize(
@@ -221,7 +218,6 @@ internal class FilamentEarthRenderer(
   }
 
   fun setPaused(paused: Boolean) {
-    engine.isPaused = paused
     motionClock.setPaused(paused, System.nanoTime())
     if (!paused) {
       cameraNeedsUpdate = true
