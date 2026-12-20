@@ -12,6 +12,10 @@ import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
@@ -19,6 +23,7 @@ import java.time.LocalDate
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.CRC32
+import kotlin.coroutines.CoroutineContext
 
 internal class FilamentEarthTextures private constructor(
   private val usesAstronomyTextures: Boolean,
@@ -63,7 +68,9 @@ internal class FilamentEarthTextures private constructor(
     // The renderer can be destroyed while the second weather layer is being read.
     FilamentRuntime.retainEngine(engine)
     try {
-      return replaceWeather(context, engine, surface, shell)
+      return weatherUploads.withLock uploadWeather@{
+        return@uploadWeather replaceWeather(context, engine, surface, shell)
+      }
     } finally {
       FilamentRuntime.releaseEngine()
     }
@@ -209,6 +216,7 @@ internal class FilamentEarthTextures private constructor(
     internal const val SURFACE_ANISOTROPY: Float = 4.0f
     // Metadata only. GPU resources still belong to live renderer leases.
     private var residentWeather: ResidentWeather? = null
+    private val weatherUploads: Mutex = Mutex()
 
     // Only Seasonal replaces its initial cloud texture with the NASA cache.
     fun create(context: Context, engine: Engine, style: EarthStyle): FilamentEarthTextures {
@@ -297,91 +305,151 @@ internal class FilamentEarthTextures private constructor(
       previousChecksum: Long?,
       cleanup: FailureCleanupStack
     ): CloudLayer? {
-      return FilamentUploadBuffers.Batch().use layer@{ uploads: FilamentUploadBuffers.Batch ->
-        val decoded: DecodedCloudLayer = withContext(Dispatchers.IO) readLayer@{
-          if (!file.isFile) {
-            return@readLayer null
-          }
-          val base: Upload = uploads.allocate(layout.levelBytes)
-          val date: LocalDate = NasaClouds.readCache(file, base.bytes, expectedDate) ?: return@readLayer null
-          base.bytes.flip()
-          val checksum: Long = checksumOf(base.bytes)
-          val mips: List<Upload>? = if (checksum == previousChecksum) {
-            null
-          } else {
-            createCloudMipBuffers(base, layout, uploads)
-          }
-          return@readLayer DecodedCloudLayer(date, checksum, mips)
-        } ?: return@layer null
-
-        val mips: List<Upload>? = decoded.mips
-        val texture: TextureLease = if (mips == null) {
-          requireNotNull(previousTexture)
-        } else {
-          acquireCloudTexture(engine, mips, layout, decoded.checksum, cleanup)
+      if (previousChecksum != null) {
+        val digest: CloudCacheDigest = withContext(Dispatchers.IO) readDigest@{
+          return@readDigest readCloudCacheDigest(file, expectedDate, layout.faceBytes)
+        } ?: return null
+        if (digest.checksum == previousChecksum) {
+          return CloudLayer(digest.date, digest.checksum, requireNotNull(previousTexture))
         }
-        return@layer CloudLayer(decoded.date, decoded.checksum, texture)
+        val resident: TextureLease? = FilamentRuntime.retainTexture(layout.key(digest.checksum))
+        if (resident != null) {
+          cleanup.own(resident, TextureLease::release)
+          return CloudLayer(digest.date, digest.checksum, resident)
+        }
+      }
+      val renderContext: CoroutineContext = currentCoroutineContext().minusKey(Job)
+      val tailFaceSize: Int = layout.faceSize shr STREAMED_MIP_COUNT
+      val checksum: CRC32 = CRC32()
+      var stagedTexture: Texture? = null
+      try {
+        return FilamentUploadBuffers.Batch().use layer@{ tailBuffers: FilamentUploadBuffers.Batch ->
+          val tail: Upload = tailBuffers.allocate(NasaClouds.FACE_COUNT * tailFaceSize * tailFaceSize * layout.channels)
+          val decoded: DecodedCloudLayer = withContext(Dispatchers.IO) readLayer@{
+            val date: LocalDate = NasaClouds.readCacheFaces(file, layout.faceBytes, expectedDate) readFace@{
+                face: Int, reader: NasaClouds.CacheFaceReader ->
+              prepareCloudFace(reader, layout, checksum, tail) uploadPreparedFace@{ base: Upload ->
+                withContext(renderContext) uploadFace@{
+                  val texture: Texture = stagedTexture ?: createCloudTexture(engine, layout)
+                  stagedTexture = texture
+                  uploadCloudFace(engine, texture, layout, face, base)
+                  return@uploadFace
+                }
+                return@uploadPreparedFace
+              }
+              return@readFace
+            } ?: return@readLayer null
+            val mips: List<Upload>? = if (checksum.value == previousChecksum) {
+              null
+            } else {
+              tail.bytes.flip()
+              createCloudMipBuffers(tail, tailFaceSize, layout.channels, tailBuffers)
+            }
+            return@readLayer DecodedCloudLayer(date, checksum.value, mips)
+          } ?: return@layer null
+
+          val mips: List<Upload>? = decoded.mips
+          if (mips == null) {
+            return@layer CloudLayer(decoded.date, decoded.checksum, requireNotNull(previousTexture))
+          }
+          var pending: CloudUpload? = null
+          val lease: TextureLease = FilamentRuntime.acquireTexture(layout.key(decoded.checksum)) acquireCloud@{
+            val texture: Texture = requireNotNull(stagedTexture)
+            pending = uploadCloudTail(engine, texture, layout, mips)
+            stagedTexture = null
+            return@acquireCloud texture
+          }
+          cleanup.own(lease, TextureLease::release)
+          pending?.await()
+          return@layer CloudLayer(decoded.date, decoded.checksum, lease)
+        }
+      } finally {
+        val unusedTexture: Texture? = stagedTexture
+        if (unusedTexture != null) {
+          engine.destroyTexture(unusedTexture)
+          engine.flush()
+        }
+      }
+    }
+
+    private fun readCloudCacheDigest(file: File, expectedDate: LocalDate?, faceBytes: Int): CloudCacheDigest? {
+      return Upload(faceBytes).use scanCloudCache@{ face: Upload ->
+        val checksum: CRC32 = CRC32()
+        val date: LocalDate = NasaClouds.readCacheFaces(file, faceBytes, expectedDate) digestFace@{
+            _: Int, reader: NasaClouds.CacheFaceReader ->
+          face.bytes.clear()
+          reader.readFace(face.bytes)
+          face.bytes.flip()
+          checksum.update(face.bytes)
+          return@digestFace
+        } ?: return@scanCloudCache null
+        return@scanCloudCache CloudCacheDigest(date, checksum.value)
+      }
+    }
+
+    private suspend fun prepareCloudFace(
+      reader: NasaClouds.CacheFaceReader,
+      layout: CloudTextureLayout,
+      checksum: CRC32,
+      tail: Upload,
+      upload: suspend (Upload) -> Unit
+    ) {
+      Upload(layout.faceBytes).use stageFace@{ base: Upload ->
+        reader.readFace(base.bytes)
+        base.bytes.flip()
+        checksum.update(base.bytes.duplicate())
+        downsampleCloudFace(base.bytes, tail.bytes, layout.faceSize, layout.channels, 0)
+        upload(base)
+        return@stageFace
       }
     }
 
     private fun readCacheVersion(directory: File): WeatherCacheVersion? =
       WeatherCacheVersion.read(NasaClouds.cacheFile(directory), NasaCloudProperties.cacheFile(directory))
 
-    private suspend fun acquireCloudTexture(
-      engine: Engine,
-      mipBuffers: List<Upload>,
-      layout: CloudTextureLayout,
-      checksum: Long,
-      cleanup: FailureCleanupStack
-    ): TextureLease {
-      var coverageUpload: CloudUpload? = null
-      val lease: TextureLease = FilamentRuntime.acquireTexture(layout.key(checksum)) uploadCloud@{
-        val onReleased: (() -> Unit)? = if (layout == CloudTextureLayout.COVERAGE) {
-          val pending: CloudUpload = CloudUpload(mipBuffers.size)
-          coverageUpload = pending
-          pending::releaseMip
-        } else {
-          null
-        }
-        return@uploadCloud uploadCloudTexture(engine, mipBuffers, layout, onReleased)
-      }
-      cleanup.own(lease, TextureLease::release)
-      engine.flush()
-      // Prepare properties after the driver has consumed the coverage buffers.
-      coverageUpload?.await()
-      return lease
-    }
-
-    private fun uploadCloudTexture(
-      engine: Engine,
-      mipBuffers: List<Upload>,
-      layout: CloudTextureLayout,
-      onReleased: (() -> Unit)?
-    ): Texture {
-      val texture: Texture = Texture
+    private fun createCloudTexture(engine: Engine, layout: CloudTextureLayout): Texture =
+      Texture
         .Builder()
         .sampler(CLOUD_MASK_TEXTURE_TARGET)
         .usage(Texture.Usage.UPLOADABLE or Texture.Usage.SAMPLEABLE)
         .format(layout.internalFormat)
         .width(layout.faceSize)
         .height(layout.faceSize)
-        .levels(mipBuffers.size)
+        .levels(mipLevelCount(layout.faceSize))
         .build(engine)
-      val cleanup: FailureCleanupStack = FailureCleanupStack()
-      cleanup.own(texture, engine::destroyTexture)
-      try {
-        for (level: Int in mipBuffers.indices) {
-          mipBuffers[level].submit(onReleased) setImage@{ buffer: ByteBuffer, release: Runnable ->
-            setCubemapImage(texture, engine, level, layout, buffer, release)
-            return@setImage
-          }
-        }
-        cleanup.dismiss()
-        return texture
-      } catch (failure: Throwable) {
-        cleanup.cleanUpFailure(failure)
-        throw failure
+
+    private suspend fun uploadCloudFace(
+      engine: Engine,
+      texture: Texture,
+      layout: CloudTextureLayout,
+      face: Int,
+      base: Upload
+    ) {
+      val pending: CloudUpload = CloudUpload(1)
+      base.submit(pending::releaseMip) uploadBase@{ buffer: ByteBuffer, release: Runnable ->
+        val descriptor: Texture.PixelBufferDescriptor = cloudDescriptor(layout, buffer, release)
+        texture.setImage(engine, 0, 0, 0, face, layout.faceSize, layout.faceSize, 1, descriptor)
+        return@uploadBase
       }
+      engine.flush()
+      pending.await()
+    }
+
+    private fun uploadCloudTail(
+      engine: Engine,
+      texture: Texture,
+      layout: CloudTextureLayout,
+      mipBuffers: List<Upload>
+    ): CloudUpload {
+      val pending: CloudUpload = CloudUpload(mipBuffers.size)
+      for (index: Int in mipBuffers.indices) {
+        mipBuffers[index].submit(pending::releaseMip) setImage@{ buffer: ByteBuffer, release: Runnable ->
+          setCubemapImage(texture, engine, index + STREAMED_MIP_COUNT, layout, buffer, release)
+          return@setImage
+        }
+      }
+      engine.flush()
+      return pending
     }
 
     internal fun mipLevelCount(faceSize: Int): Int {
@@ -389,28 +457,20 @@ internal class FilamentEarthTextures private constructor(
       return Int.SIZE_BITS - Integer.numberOfLeadingZeros(faceSize)
     }
 
-    /** CRC over the buffer's remaining bytes; restores its position afterwards. */
-    private fun checksumOf(buffer: ByteBuffer): Long {
-      val checksum: CRC32 = CRC32()
-      buffer.mark()
-      checksum.update(buffer)
-      buffer.reset()
-      return checksum.value
-    }
-
     private fun createCloudMipBuffers(
-      baseLevelBuffer: Upload,
-      layout: CloudTextureLayout,
+      firstLevel: Upload,
+      firstFaceSize: Int,
+      channels: Int,
       uploads: FilamentUploadBuffers.Batch
     ): List<Upload> {
-      val mipBuffers: MutableList<Upload> = ArrayList(mipLevelCount(layout.faceSize))
-      mipBuffers.add(baseLevelBuffer)
-      var sourceBuffer: ByteBuffer = baseLevelBuffer.bytes
-      var sourceFaceSize: Int = layout.faceSize
+      val mipBuffers: MutableList<Upload> = ArrayList(mipLevelCount(firstFaceSize))
+      mipBuffers.add(firstLevel)
+      var sourceBuffer: ByteBuffer = firstLevel.bytes
+      var sourceFaceSize: Int = firstFaceSize
       while (sourceFaceSize > 1) {
         val faceSize: Int = sourceFaceSize / 2
-        val nextBuffer: Upload = uploads.allocate(NasaClouds.FACE_COUNT * faceSize * faceSize * layout.channels)
-        downsampleCloudFaces(sourceBuffer, nextBuffer.bytes, sourceFaceSize, layout.channels)
+        val nextBuffer: Upload = uploads.allocate(NasaClouds.FACE_COUNT * faceSize * faceSize * channels)
+        downsampleCloudFaces(sourceBuffer, nextBuffer.bytes, sourceFaceSize, channels)
         mipBuffers.add(nextBuffer)
         sourceBuffer = nextBuffer.bytes
         sourceFaceSize = faceSize
@@ -424,27 +484,51 @@ internal class FilamentEarthTextures private constructor(
       sourceFaceSize: Int,
       channels: Int
     ) {
-      val targetFaceSize: Int = sourceFaceSize / 2
-      val rowBytes: Int = sourceFaceSize * channels
-      val sourceFaceBytes: Int = rowBytes * sourceFaceSize
-      val samplesPerRow: Int = targetFaceSize * channels
+      val sourceFaceBytes: Int = sourceFaceSize * sourceFaceSize * channels
       for (faceIndex: Int in 0 until NasaClouds.FACE_COUNT) {
-        val faceOffset: Int = faceIndex * sourceFaceBytes
-        for (targetY: Int in 0 until targetFaceSize) {
-          val sourceRowOffset: Int = faceOffset + targetY * 2 * rowBytes
-          for (sample: Int in 0 until samplesPerRow) {
-            // Double the pixel coordinate and keep the channel within that pixel.
-            val offset: Int = sourceRowOffset + 2 * sample - sample % channels
-            val sum: Int =
-              (sourceBuffer.get(offset).toInt() and UNSIGNED_BYTE_MASK) +
-                (sourceBuffer.get(offset + channels).toInt() and UNSIGNED_BYTE_MASK) +
-                (sourceBuffer.get(offset + rowBytes).toInt() and UNSIGNED_BYTE_MASK) +
-                (sourceBuffer.get(offset + rowBytes + channels).toInt() and UNSIGNED_BYTE_MASK)
-            targetBuffer.put(((sum + MIP_AVERAGE_ROUNDING) / MIP_SAMPLE_COUNT).toByte())
-          }
-        }
+        downsampleCloudFace(sourceBuffer, targetBuffer, sourceFaceSize, channels, faceIndex * sourceFaceBytes)
       }
       targetBuffer.flip()
+    }
+
+    private fun downsampleCloudFace(
+      sourceBuffer: ByteBuffer,
+      targetBuffer: ByteBuffer,
+      sourceFaceSize: Int,
+      channels: Int,
+      faceOffset: Int
+    ) {
+      val targetFaceSize: Int = sourceFaceSize / 2
+      val rowBytes: Int = sourceFaceSize * channels
+      val samplesPerRow: Int = targetFaceSize * channels
+      for (targetY: Int in 0 until targetFaceSize) {
+        val sourceRowOffset: Int = faceOffset + targetY * 2 * rowBytes
+        for (sample: Int in 0 until samplesPerRow) {
+          // Double the pixel coordinate and keep the channel within that pixel.
+          val offset: Int = sourceRowOffset + 2 * sample - sample % channels
+          val sum: Int =
+            (sourceBuffer.get(offset).toInt() and UNSIGNED_BYTE_MASK) +
+              (sourceBuffer.get(offset + channels).toInt() and UNSIGNED_BYTE_MASK) +
+              (sourceBuffer.get(offset + rowBytes).toInt() and UNSIGNED_BYTE_MASK) +
+              (sourceBuffer.get(offset + rowBytes + channels).toInt() and UNSIGNED_BYTE_MASK)
+          targetBuffer.put(((sum + MIP_AVERAGE_ROUNDING) / MIP_SAMPLE_COUNT).toByte())
+        }
+      }
+    }
+
+    private fun cloudDescriptor(
+      layout: CloudTextureLayout,
+      uploadBuffer: ByteBuffer,
+      release: Runnable
+    ): Texture.PixelBufferDescriptor {
+      val descriptor: Texture.PixelBufferDescriptor = Texture.PixelBufferDescriptor(
+        uploadBuffer,
+        layout.format,
+        Texture.Type.UBYTE,
+        1
+      )
+      descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
+      return descriptor
     }
 
     @Suppress("DEPRECATION")
@@ -456,14 +540,7 @@ internal class FilamentEarthTextures private constructor(
       uploadBuffer: ByteBuffer,
       release: Runnable
     ) {
-      val descriptor: Texture.PixelBufferDescriptor =
-        Texture.PixelBufferDescriptor(
-          uploadBuffer,
-          layout.format,
-          Texture.Type.UBYTE,
-          1
-        )
-      descriptor.setCallback(FilamentUploadBuffers.releaseExecutor, release)
+      val descriptor: Texture.PixelBufferDescriptor = cloudDescriptor(layout, uploadBuffer, release)
       val size: Int = layout.faceSize shr level
       val faceBytes: Int = size * size * layout.channels
       val faceOffsets: IntArray =
@@ -480,6 +557,8 @@ internal class FilamentEarthTextures private constructor(
     )
 
     private class CloudLayer(val date: LocalDate, val checksum: Long, val texture: TextureLease)
+
+    private class CloudCacheDigest(val date: LocalDate, val checksum: Long)
 
     private class CloudUpload(mipCount: Int) {
       private val pending: AtomicInteger = AtomicInteger(mipCount)
@@ -502,22 +581,25 @@ internal class FilamentEarthTextures private constructor(
     private data class ResidentWeather(val version: WeatherCacheVersion, val signature: WeatherSignature)
 
     private enum class CloudTextureLayout(
-      val levelBytes: Int,
       val faceSize: Int,
       val channels: Int,
       val internalFormat: Texture.InternalFormat,
       val format: Texture.Format
     ) {
-      COVERAGE(NasaClouds.CACHE_FACE_BYTES, NasaClouds.FACE, 1, Texture.InternalFormat.R8, Texture.Format.R),
+      COVERAGE(NasaClouds.FACE, 1, Texture.InternalFormat.R8, Texture.Format.R),
       PROPERTIES(
-        NasaCloudProperties.FACE_BYTES, NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS,
+        NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS,
         Texture.InternalFormat.RGBA8, Texture.Format.RGBA
       );
+
+      val faceBytes: Int = faceSize * faceSize * channels
 
       fun key(checksum: Long): String = "nasa/$name/$checksum"
     }
 
     internal val CLOUD_MASK_TEXTURE_TARGET: Texture.Sampler = Texture.Sampler.SAMPLER_CUBEMAP
+    // Filament 1.72's Android per-face upload miscalculates the size of a nonzero mip.
+    private const val STREAMED_MIP_COUNT: Int = 1
     private const val MIP_AVERAGE_ROUNDING: Int = 2
     private const val MIP_SAMPLE_COUNT: Int = 4
     private const val UNSIGNED_BYTE_MASK: Int = 0xFF

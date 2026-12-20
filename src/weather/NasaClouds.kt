@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.BufferedReader
 import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -564,6 +565,34 @@ internal class NasaClouds {
     RETRY
   }
 
+  internal class CacheFaceReader(input: DataInputStream, packed: Boolean, private val faceBytes: Int) {
+    private val channel: ReadableByteChannel = Channels.newChannel(input)
+    private val packedReader: NasaCloudProperties.PackedFaceReader? = if (packed) {
+      NasaCloudProperties.PackedFaceReader(input)
+    } else {
+      null
+    }
+
+    fun readFace(buffer: ByteBuffer) {
+      require(buffer.remaining() >= faceBytes)
+      val limit: Int = buffer.limit()
+      buffer.limit(buffer.position() + faceBytes)
+      try {
+        if (packedReader != null) {
+          packedReader.readFace(buffer)
+          return
+        }
+        while (buffer.hasRemaining()) {
+          if (channel.read(buffer) < 0) {
+            throw EOFException("Incomplete cloud cache face")
+          }
+        }
+      } finally {
+        buffer.limit(limit)
+      }
+    }
+  }
+
   companion object {
     internal inline fun forEachFaceRowSample(
       faceIndex: Int,
@@ -758,28 +787,11 @@ internal class NasaClouds {
       expectedDate: LocalDate?
     ): LocalDate? {
       val position: Int = buffer.position()
-      val observation: LocalDate? = try {
-        readCacheContents(cacheFile) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
-          if (!hasExpectedLength(rawLength, buffer.remaining()) || (packed && buffer.remaining() != NasaCloudProperties.FACE_BYTES)) {
-            return@readFaces null
-          }
-          val date: LocalDate = readObservationDate(input) ?: return@readFaces null
-          if (expectedDate != null && expectedDate != date) {
-            return@readFaces null
-          }
-          val complete: Boolean = if (packed) {
-            NasaCloudProperties.readPacked(input, buffer)
-            true
-          } else {
-            readRawFaces(input, buffer)
-          }
-          if (!complete || input.read() != -1) {
-            return@readFaces null
-          }
-          return@readFaces date
-        }
-      } catch (_: IOException) {
-        null
+      require(buffer.remaining() % FACE_COUNT == 0)
+      val faceBytes: Int = buffer.remaining() / FACE_COUNT
+      val observation: LocalDate? = readCacheFaces(cacheFile, faceBytes, expectedDate) readFace@{ _: Int, reader: CacheFaceReader ->
+        reader.readFace(buffer)
+        return@readFace
       }
       if (observation == null) {
         buffer.position(position)
@@ -787,14 +799,34 @@ internal class NasaClouds {
       return observation
     }
 
-    private fun readRawFaces(input: DataInputStream, buffer: ByteBuffer): Boolean {
-      val channel: ReadableByteChannel = Channels.newChannel(input)
-      while (buffer.hasRemaining()) {
-        if (channel.read(buffer) < 0) {
-          return false
+    internal inline fun readCacheFaces(
+      cacheFile: File,
+      faceBytes: Int,
+      expectedDate: LocalDate?,
+      readFace: (Int, CacheFaceReader) -> Unit
+    ): LocalDate? {
+      return try {
+        readCacheContents(cacheFile) readFaces@{ input: DataInputStream, rawLength: Long?, packed: Boolean ->
+          val totalBytes: Int = faceBytes * FACE_COUNT
+          if (!hasExpectedLength(rawLength, totalBytes) || (packed && totalBytes != NasaCloudProperties.FACE_BYTES)) {
+            return@readFaces null
+          }
+          val date: LocalDate = readObservationDate(input) ?: return@readFaces null
+          if (expectedDate != null && expectedDate != date) {
+            return@readFaces null
+          }
+          val reader: CacheFaceReader = CacheFaceReader(input, packed, faceBytes)
+          for (face in 0 until FACE_COUNT) {
+            readFace(face, reader)
+          }
+          if (input.read() != -1) {
+            return@readFaces null
+          }
+          return@readFaces date
         }
+      } catch (_: IOException) {
+        null
       }
-      return true
     }
 
     private inline fun <T> readCacheContents(

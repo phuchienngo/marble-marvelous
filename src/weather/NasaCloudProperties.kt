@@ -91,19 +91,22 @@ internal object NasaCloudProperties {
     }
   }
 
-  fun readPacked(input: DataInputStream, output: ByteBuffer) {
-    val row: ByteArray = ByteArray(ROW_BYTES)
-    val group: ByteArray = ByteArray(PACKED_GROUP_BYTES)
-    for (groupIndex: Int in 0 until NasaClouds.FACE_COUNT * GROUPS_PER_FACE) {
-      input.readFully(group)
-      for (rowIndex: Int in 0 until ROWS_PER_GROUP) {
-        val rowOffset: Int = rowIndex * FACE_SIZE
-        for (x: Int in 0 until FACE_SIZE) {
-          val offset: Int = rowOffset + x
-          writeMeasurement(row, x * CHANNELS, group[offset])
-          writeMeasurement(row, x * CHANNELS + 2, group[PLANE_BYTES + offset])
+  class PackedFaceReader(private val input: DataInputStream) {
+    private val row: ByteArray = ByteArray(ROW_BYTES)
+    private val group: ByteArray = ByteArray(PACKED_GROUP_BYTES)
+
+    fun readFace(output: ByteBuffer) {
+      for (groupIndex: Int in 0 until GROUPS_PER_FACE) {
+        input.readFully(group)
+        for (rowIndex: Int in 0 until ROWS_PER_GROUP) {
+          val rowOffset: Int = rowIndex * FACE_SIZE
+          for (x: Int in 0 until FACE_SIZE) {
+            val offset: Int = rowOffset + x
+            writeMeasurement(row, x * CHANNELS, group[offset])
+            writeMeasurement(row, x * CHANNELS + 2, group[PLANE_BYTES + offset])
+          }
+          output.put(row)
         }
-        output.put(row)
       }
     }
   }
