@@ -111,12 +111,12 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
-    name = "FilamentG3dbEarthMeshTest",
-    srcs = ["test/filament/FilamentG3dbEarthMeshTest.kt"],
+    name = "FilamentEarthMeshTest",
+    srcs = ["test/filament/FilamentEarthMeshTest.kt"],
     associates = [":app_lib"],
     data = ["//assets"],
-    test_class = "com.phuchienngo.marblemarvelous.filament.FilamentG3dbEarthMeshTest",
-    deps = _TEST_DEPS,
+    test_class = "com.phuchienngo.marblemarvelous.filament.FilamentEarthMeshTest",
+    deps = _TEST_DEPS + ["@maven//:org_tukaani_xz"],
 )
 
 kt_jvm_test(
@@ -174,7 +174,7 @@ test_suite(
         ":FilamentCameraFramingTest",
         ":FilamentEarthAssetPathsTest",
         ":FilamentEarthMotionTest",
-        ":FilamentG3dbEarthMeshTest",
+        ":FilamentEarthMeshTest",
         ":FilamentMaterialAssetPathsTest",
         ":FilamentMaterialSourceChecksumTest",
         ":FilamentSunDirectionTest",

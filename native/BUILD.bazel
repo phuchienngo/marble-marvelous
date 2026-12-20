@@ -4,7 +4,7 @@ exports_files(["xz_embedded.BUILD.bazel"])
 
 cc_binary(
     name = "libmarble_xz.so",
-    srcs = ["cubemap_decoder.c"],
+    srcs = ["xz_asset_stream.c"],
     linkopts = ["-landroid", "-Wl,-z,max-page-size=16384"],
     linkshared = True,
     linkstatic = True,

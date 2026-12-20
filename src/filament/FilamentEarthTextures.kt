@@ -257,7 +257,7 @@ internal class FilamentEarthTextures private constructor(
       engine: Engine,
       assetPath: String
     ): Texture {
-      return FilamentCubemapStream(context.assets, assetPath).use textureData@{ input: FilamentCubemapStream ->
+      return FilamentXzAssetStream(context.assets, assetPath).use textureData@{ input: FilamentXzAssetStream ->
         return@textureData FilamentKtxCubeTextureArrayLoader.createTexture(engine, input)
       }
     }

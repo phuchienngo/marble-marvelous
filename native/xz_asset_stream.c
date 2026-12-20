@@ -6,7 +6,7 @@
 
 #include "xz.h"
 
-struct cubemap_stream {
+struct xz_asset_stream {
     AAsset *asset;
     jobject assets;
     struct xz_dec *decoder;
@@ -32,7 +32,7 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
 }
 
 JNIEXPORT jlong JNICALL
-Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_openNative(
+Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_openNative(
         JNIEnv *env, jobject self, jobject assets, jstring path) {
     (void)self;
     AAssetManager *manager = AAssetManager_fromJava(env, assets);
@@ -49,11 +49,11 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_openNative(
     AAsset *asset = AAssetManager_open(manager, name, AASSET_MODE_STREAMING);
     (*env)->ReleaseStringUTFChars(env, path, name);
     if (asset == NULL) {
-        throw_io(env, "Could not open bundled cubemap");
+        throw_io(env, "Could not open bundled XZ asset");
         return 0;
     }
 
-    struct cubemap_stream *stream = calloc(1, sizeof(*stream));
+    struct xz_asset_stream *stream = calloc(1, sizeof(*stream));
     if (stream != NULL) {
         stream->decoder = xz_dec_init(XZ_DYNALLOC, 2 * 1024 * 1024);
         if (stream->decoder != NULL) {
@@ -75,10 +75,10 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_openNative(
 }
 
 JNIEXPORT jint JNICALL
-Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_readNative(
+Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_readNative(
         JNIEnv *env, jobject self, jlong handle, jbyteArray bytes, jint offset, jint count) {
     (void)self;
-    struct cubemap_stream *stream = (struct cubemap_stream *)(intptr_t)handle;
+    struct xz_asset_stream *stream = (struct xz_asset_stream *)(intptr_t)handle;
     if (stream->finished) {
         return -1;
     }
@@ -92,7 +92,7 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_readNative(
         if (buffers->in_pos == buffers->in_size && !stream->input_finished) {
             int available = AAsset_read(stream->asset, stream->input, sizeof(stream->input));
             if (available < 0) {
-                throw_io(env, "Could not read bundled cubemap");
+                throw_io(env, "Could not read bundled XZ asset");
                 return -1;
             }
             buffers->in_pos = 0;
@@ -103,7 +103,7 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_readNative(
         if (result == XZ_STREAM_END) {
             stream->finished = true;
         } else if (result != XZ_OK) {
-            throw_io(env, "Invalid XZ cubemap");
+            throw_io(env, "Invalid XZ asset");
             return -1;
         }
     }
@@ -116,10 +116,10 @@ Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_readNative(
 }
 
 JNIEXPORT void JNICALL
-Java_com_phuchienngo_marblemarvelous_filament_FilamentCubemapStream_closeNative(
+Java_com_phuchienngo_marblemarvelous_filament_FilamentXzAssetStream_closeNative(
         JNIEnv *env, jobject self, jlong handle) {
     (void)self;
-    struct cubemap_stream *stream = (struct cubemap_stream *)(intptr_t)handle;
+    struct xz_asset_stream *stream = (struct xz_asset_stream *)(intptr_t)handle;
     xz_dec_end(stream->decoder);
     AAsset_close(stream->asset);
     (*env)->DeleteGlobalRef(env, stream->assets);

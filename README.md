@@ -140,8 +140,8 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
   material packages loaded by the renderer.
 - `filament/FilamentKtxCubeTextureArrayLoader.kt` uploads compressed KTX cube
   faces as native cubemaps so filtering remains continuous across face edges.
-- `filament/FilamentG3dbEarthMesh.kt` parses the bundled Earth mesh directly
-  without a libGDX asset loader.
+- `filament/FilamentEarthMesh.kt` streams the packed vertex and index buffers to
+  Filament. The repository keeps `earth.g3db` as the source mesh.
 - `weather/NasaClouds.kt` builds cached raw cloud-mask faces from public NASA
   GIBS MODIS imagery over the Android HTTPS stack.
 
@@ -246,7 +246,7 @@ renderer keeps the last valid cache.
 ## Native Libraries
 
 The `arm64-v8a` APK includes Filament and a streaming XZ decoder for the bundled
-cubemaps. The decoder builds from the pinned 0BSD sources in
+cubemaps and Earth mesh. The decoder builds from the pinned 0BSD sources in
 [XZ Embedded](https://tukaani.org/xz/embedded.html).
 Materials are precompiled with Filament `matc`, so the runtime APK does not
 include `filamat-android`.

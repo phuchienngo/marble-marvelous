@@ -10,5 +10,5 @@ _unused_cloud_fallback = ["earth/clouds.ktx.xz"] if glob(["astronomy/clouds.ktx.
 # assets directly, with no custom symlink rule.
 filegroup(
     name = "assets",
-    srcs = glob(["**/*"], exclude = ["BUILD.bazel"] + _unused_cloud_fallback),
+    srcs = glob(["**/*"], exclude = ["BUILD.bazel", "earth/earth.g3db"] + _unused_cloud_fallback),
 )

@@ -5,8 +5,8 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.Objects
 
-/** Streams a bundled XZ cubemap through the native decoder. */
-internal class FilamentCubemapStream(assets: AssetManager, path: String) : InputStream() {
+/** Streams an XZ-compressed asset through the native decoder. */
+internal class FilamentXzAssetStream(assets: AssetManager, path: String) : InputStream() {
   private val singleByte: ByteArray = ByteArray(1)
   private var handle: Long = openNative(assets, path)
 
@@ -20,7 +20,7 @@ internal class FilamentCubemapStream(assets: AssetManager, path: String) : Input
   override fun read(bytes: ByteArray, offset: Int, count: Int): Int {
     Objects.checkFromIndexSize(offset, count, bytes.size)
     if (handle == 0L) {
-      throw IOException("Cubemap stream is closed")
+      throw IOException("XZ asset stream is closed")
     }
     if (count == 0) {
       return 0
