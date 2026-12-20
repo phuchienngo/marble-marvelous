@@ -72,12 +72,17 @@ internal object FilamentDirectBuffers {
       ByteBuffer
         .allocateDirect(length)
         .order(ByteOrder.nativeOrder())
+    readFully(channel, buffer)
+    return buffer
+  }
+
+  fun readFully(channel: ReadableByteChannel, buffer: ByteBuffer) {
+    val length: Int = buffer.remaining()
     while (buffer.hasRemaining()) {
       if (channel.read(buffer) < 0) {
         throw EOFException("Asset ended before reading $length bytes")
       }
     }
     buffer.flip()
-    return buffer
   }
 }

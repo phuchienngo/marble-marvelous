@@ -86,15 +86,18 @@ internal object FilamentKtxCubeTextureArrayLoader {
           return@ktxLevel "Invalid KTX1 face size at mip $level"
         }
         val uploadLayout: CubemapUploadLayout = cubemapUploadLayout(faceBytes)
-        val levelBuffer: ByteBuffer = FilamentDirectBuffers.readDirect(channel, uploadLayout.levelBytes)
-        setCubemapLevel(
-          texture = texture,
-          engine = engine,
-          level = level,
-          buffer = levelBuffer,
-          compressedFormat = compressedFormat,
-          uploadLayout = uploadLayout
-        )
+        FilamentUploadBuffers.readAndUpload(channel, uploadLayout.levelBytes) upload@{ buffer: ByteBuffer, release: Runnable ->
+          setCubemapLevel(
+            texture = texture,
+            engine = engine,
+            level = level,
+            buffer = buffer,
+            compressedFormat = compressedFormat,
+            uploadLayout = uploadLayout,
+            release = release
+          )
+          return@upload
+        }
       }
       require(stream.read() == -1) ktxData@{
         return@ktxData "Unexpected data after the last KTX1 mip"
@@ -146,7 +149,8 @@ internal object FilamentKtxCubeTextureArrayLoader {
     level: Int,
     buffer: ByteBuffer,
     compressedFormat: Texture.CompressedFormat,
-    uploadLayout: CubemapUploadLayout
+    uploadLayout: CubemapUploadLayout,
+    release: Runnable
   ) {
     val descriptor: Texture.PixelBufferDescriptor =
       Texture.PixelBufferDescriptor(
@@ -154,9 +158,8 @@ internal object FilamentKtxCubeTextureArrayLoader {
         compressedFormat,
         uploadLayout.descriptorBytes
       )
-    // A callback makes Filament hold a reference to the upload buffer until the
-    // async GPU upload completes, then release it (so it can be reclaimed).
-    descriptor.setCallback(null, FilamentUploadBuffers.RELEASE_AFTER_UPLOAD)
+    // Filament needs a handler to invoke the Java callback and unmap the upload.
+    descriptor.setCallback(FilamentRuntime.renderHandler, release)
     texture.setImage(
       engine,
       level,
