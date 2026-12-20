@@ -1,7 +1,7 @@
 package(default_visibility = ["//visibility:public"])
 
 # All three wallpapers use the imported cloud map when it is available.
-_unused_cloud_fallback = ["earth/clouds.ktx"] if glob(["astronomy/clouds.ktx"], allow_empty = True) else []
+_unused_cloud_fallback = ["earth/clouds.ktx.xz"] if glob(["astronomy/clouds.ktx.xz"], allow_empty = True) else []
 
 # Assets live in their own package so rules_android derives the packaged asset
 # directory from the target's package name (the `else` branch of

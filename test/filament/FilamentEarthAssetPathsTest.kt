@@ -5,20 +5,22 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.tukaani.xz.XZInputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class FilamentEarthAssetPathsTest {
   @Test
   fun usesImportedCloudDetailIndependentlyOfTheSurfaceTextures() {
-    assertEquals("astronomy/clouds.ktx", FilamentEarthTextures.cloudDetailAsset(setOf("clouds.ktx")))
-    assertEquals("earth/clouds.ktx", FilamentEarthTextures.cloudDetailAsset(setOf("day.ktx", "night.ktx")))
+    assertEquals("astronomy/clouds.ktx.xz", FilamentEarthTextures.cloudDetailAsset(setOf("clouds.ktx.xz")))
+    assertEquals("earth/clouds.ktx.xz", FilamentEarthTextures.cloudDetailAsset(setOf("day.ktx.xz", "night.ktx.xz")))
   }
 
   @Test
   fun astronomyRequiresAllThreeTextures() {
-    val complete: Set<String> = setOf("day.ktx", "night.ktx", "clouds.ktx")
+    val complete: Set<String> = setOf("day.ktx.xz", "night.ktx.xz", "clouds.ktx.xz")
     assertTrue(FilamentEarthTextures.hasAstronomySet(complete))
     for (missing: String in complete) {
       assertFalse(FilamentEarthTextures.hasAstronomySet(complete - missing))
@@ -32,8 +34,13 @@ class FilamentEarthAssetPathsTest {
       return
     }
     for ((name, size) in mapOf("day" to 2048, "night" to 1984, "clouds" to 1024)) {
+      val bytes: ByteArray = File(directory, "$name.ktx.xz").inputStream().use packedTexture@{ input: InputStream ->
+        return@packedTexture XZInputStream(input).use textureData@{ unpacked: XZInputStream ->
+          return@textureData unpacked.readBytes()
+        }
+      }
       val data: ByteBuffer = ByteBuffer
-        .wrap(File(directory, "$name.ktx").readBytes())
+        .wrap(bytes)
         .order(ByteOrder.LITTLE_ENDIAN)
       assertEquals(0x9274, data.getInt(28))
       assertEquals(size, data.getInt(36))
@@ -65,7 +72,7 @@ class FilamentEarthAssetPathsTest {
     }
 
     assertEquals(
-      "Every bundled dayMap-*.ktx asset should be reachable from dayMapForMonth.",
+      "Every bundled dayMap-*.ktx.xz asset should be reachable from dayMapForMonth.",
       bundledDayMaps,
       usedDayMaps
     )
@@ -73,24 +80,24 @@ class FilamentEarthAssetPathsTest {
 
   @Test
   fun picksWinterDayMapForDecemberJanuaryAndFebruary() {
-    assertEquals("earth/dayMap-Winter.ktx", FilamentEarthAssetPaths.dayMapForMonth(12))
-    assertEquals("earth/dayMap-Winter.ktx", FilamentEarthAssetPaths.dayMapForMonth(1))
-    assertEquals("earth/dayMap-Winter.ktx", FilamentEarthAssetPaths.dayMapForMonth(2))
+    assertEquals("earth/dayMap-Winter.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(12))
+    assertEquals("earth/dayMap-Winter.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(1))
+    assertEquals("earth/dayMap-Winter.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(2))
   }
 
   @Test
   fun picksSummerDayMapForJuneJulyAndAugust() {
-    assertEquals("earth/dayMap-Summer.ktx", FilamentEarthAssetPaths.dayMapForMonth(6))
-    assertEquals("earth/dayMap-Summer.ktx", FilamentEarthAssetPaths.dayMapForMonth(7))
-    assertEquals("earth/dayMap-Summer.ktx", FilamentEarthAssetPaths.dayMapForMonth(8))
+    assertEquals("earth/dayMap-Summer.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(6))
+    assertEquals("earth/dayMap-Summer.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(7))
+    assertEquals("earth/dayMap-Summer.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(8))
   }
 
   @Test
   fun picksSpringFallDayMapForRemainingMonths() {
-    assertEquals("earth/dayMap-Spring-Fall.ktx", FilamentEarthAssetPaths.dayMapForMonth(3))
-    assertEquals("earth/dayMap-Spring-Fall.ktx", FilamentEarthAssetPaths.dayMapForMonth(5))
-    assertEquals("earth/dayMap-Spring-Fall.ktx", FilamentEarthAssetPaths.dayMapForMonth(9))
-    assertEquals("earth/dayMap-Spring-Fall.ktx", FilamentEarthAssetPaths.dayMapForMonth(11))
+    assertEquals("earth/dayMap-Spring-Fall.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(3))
+    assertEquals("earth/dayMap-Spring-Fall.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(5))
+    assertEquals("earth/dayMap-Spring-Fall.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(9))
+    assertEquals("earth/dayMap-Spring-Fall.ktx.xz", FilamentEarthAssetPaths.dayMapForMonth(11))
   }
 
   @Test
@@ -154,6 +161,6 @@ class FilamentEarthAssetPathsTest {
 
   private companion object {
     const val DAY_MAP_PREFIX: String = "dayMap-"
-    const val KTX_EXTENSION: String = ".ktx"
+    const val KTX_EXTENSION: String = ".ktx.xz"
   }
 }

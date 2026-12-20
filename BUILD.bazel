@@ -47,6 +47,7 @@ kt_android_library(
         "@maven//:com_google_dagger_hilt_android",
         "@maven//:com_google_dagger_hilt_core",
         "@maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@maven//:org_tukaani_xz",
     ],
 )
 
@@ -57,6 +58,7 @@ android_binary(
     custom_package = "com.phuchienngo.marblemarvelous",
     debug_signing_keys = ["debug.keystore"],
     manifest = "AndroidManifest.xml",
+    nocompress_extensions = ["xz"],
     manifest_values = {
         "applicationId": "com.phuchienngo.marblemarvelous",
         "minSdkVersion": "36",
@@ -105,7 +107,7 @@ kt_jvm_test(
     associates = [":app_lib"],
     data = ["//assets"],
     test_class = "com.phuchienngo.marblemarvelous.filament.FilamentEarthAssetPathsTest",
-    deps = _TEST_DEPS,
+    deps = _TEST_DEPS + ["@maven//:org_tukaani_xz"],
 )
 
 kt_jvm_test(

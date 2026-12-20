@@ -2,16 +2,23 @@ package com.phuchienngo.marblemarvelous.filament
 
 import com.google.android.filament.Engine
 import com.google.android.filament.Texture
+import java.io.DataInputStream
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.Channels
+import java.nio.channels.ReadableByteChannel
 
 internal object FilamentKtxCubeTextureArrayLoader {
   fun createTexture(
     engine: Engine,
-    buffer: ByteBuffer
+    input: InputStream
   ): Texture {
-    val reader: ByteBuffer = buffer
-      .duplicate()
+    val stream: DataInputStream = DataInputStream(input)
+    val header: ByteArray = ByteArray(HEADER_BYTES)
+    stream.readFully(header)
+    val reader: ByteBuffer = ByteBuffer
+      .wrap(header)
       .order(ByteOrder.LITTLE_ENDIAN)
     validateIdentifier(reader)
 
@@ -42,9 +49,13 @@ internal object FilamentKtxCubeTextureArrayLoader {
     require(pixelWidth == pixelHeight && pixelWidth > 0) ktxHeader@{
       return@ktxHeader "KTX1 cubemap faces must be square"
     }
-    require(mipLevelCount > 0) ktxHeader@{
-      return@ktxHeader "KTX1 cubemap must contain explicit mip levels"
+    require(mipLevelCount in 1..FilamentEarthTextures.mipLevelCount(pixelWidth)) ktxHeader@{
+      return@ktxHeader "Invalid KTX1 cubemap mip count"
     }
+    require(keyValueBytes >= 0 && keyValueBytes % METADATA_ALIGNMENT == 0) ktxHeader@{
+      return@ktxHeader "Invalid KTX1 metadata length"
+    }
+    stream.skipNBytes(keyValueBytes.toLong())
 
     val format: Texture.InternalFormat = internalFormat(glInternalFormat)
     val compressedFormat: Texture.CompressedFormat = compressedFormat(glInternalFormat)
@@ -63,26 +74,37 @@ internal object FilamentKtxCubeTextureArrayLoader {
         .levels(mipLevelCount)
         .build(engine)
 
-    var offset: Int = HEADER_BYTES + keyValueBytes
-    for (level in 0 until mipLevelCount) {
-      reader.position(offset)
-      val faceBytes: Int = reader.int
-      offset += INT_BYTES
-      val facePadding: Int = padding4(faceBytes)
-      val uploadLayout: CubemapUploadLayout = cubemapUploadLayout(faceBytes)
-      val levelBuffer: ByteBuffer = bufferSlice(buffer, offset, uploadLayout.levelBytes)
-      setCubemapLevel(
-        texture = texture,
-        engine = engine,
-        level = level,
-        buffer = levelBuffer,
-        compressedFormat = compressedFormat,
-        uploadLayout = uploadLayout
-      )
-      offset += (faceBytes + facePadding) * CUBEMAP_FACE_COUNT
-      offset += padding4(offset)
+    val cleanup: FailureCleanupStack = FailureCleanupStack()
+    cleanup.own(texture, engine::destroyTexture)
+    try {
+      val channel: ReadableByteChannel = Channels.newChannel(stream)
+      for (level in 0 until mipLevelCount) {
+        val faceSize: Int = texture.getWidth(level)
+        val blocksPerSide: Long = (faceSize.toLong() + ETC_BLOCK_WIDTH - 1) / ETC_BLOCK_WIDTH
+        val faceBytes: Int = Integer.reverseBytes(stream.readInt())
+        require(faceBytes.toLong() == blocksPerSide * blocksPerSide * ETC_BLOCK_BYTES) ktxLevel@{
+          return@ktxLevel "Invalid KTX1 face size at mip $level"
+        }
+        val uploadLayout: CubemapUploadLayout = cubemapUploadLayout(faceBytes)
+        val levelBuffer: ByteBuffer = FilamentDirectBuffers.readDirect(channel, uploadLayout.levelBytes)
+        setCubemapLevel(
+          texture = texture,
+          engine = engine,
+          level = level,
+          buffer = levelBuffer,
+          compressedFormat = compressedFormat,
+          uploadLayout = uploadLayout
+        )
+      }
+      require(stream.read() == -1) ktxData@{
+        return@ktxData "Unexpected data after the last KTX1 mip"
+      }
+      cleanup.dismiss()
+      return texture
+    } catch (failure: Throwable) {
+      cleanup.cleanUpFailure(failure)
+      throw failure
     }
-    return texture
   }
 
   private fun validateIdentifier(reader: ByteBuffer) {
@@ -91,19 +113,6 @@ internal object FilamentKtxCubeTextureArrayLoader {
         return@ktxHeader "Invalid KTX1 identifier"
       }
     }
-  }
-
-  private fun bufferSlice(
-    buffer: ByteBuffer,
-    offset: Int,
-    byteCount: Int
-  ): ByteBuffer {
-    val duplicate: ByteBuffer = buffer.duplicate()
-    duplicate.position(offset)
-    duplicate.limit(offset + byteCount)
-    return duplicate
-      .slice()
-      .order(ByteOrder.nativeOrder())
   }
 
   private fun internalFormat(glInternalFormat: Int): Texture.InternalFormat {
@@ -122,14 +131,12 @@ internal object FilamentKtxCubeTextureArrayLoader {
     }
   }
 
-  private fun padding4(value: Int): Int =
-    (FOUR_BYTE_ALIGNMENT - value % FOUR_BYTE_ALIGNMENT) % FOUR_BYTE_ALIGNMENT
-
   internal fun cubemapUploadLayout(faceBytes: Int): CubemapUploadLayout {
     require(faceBytes > 0)
+    val levelBytes: Int = Math.multiplyExact(faceBytes, CUBEMAP_FACE_COUNT)
     return CubemapUploadLayout(
-      descriptorBytes = faceBytes * CUBEMAP_FACE_COUNT,
-      levelBytes = faceBytes * CUBEMAP_FACE_COUNT
+      descriptorBytes = levelBytes,
+      levelBytes = levelBytes
     )
   }
 
@@ -186,12 +193,13 @@ internal object FilamentKtxCubeTextureArrayLoader {
   private const val COMPRESSED_GL_FORMAT: Int = 0
   private const val COMPRESSED_GL_TYPE: Int = 0
   private const val CUBEMAP_FACE_COUNT: Int = 6
-  private const val FOUR_BYTE_ALIGNMENT: Int = 4
+  private const val ETC_BLOCK_WIDTH: Int = 4
+  private const val ETC_BLOCK_BYTES: Int = 8
   private const val GL_COMPRESSED_RGB8_ETC2: Int = 0x9274
   private const val GL_COMPRESSED_SRGB8_ETC2: Int = 0x9275
   private const val HEADER_BYTES: Int = 64
   private const val HEADER_FIELDS_OFFSET: Int = 12
-  private const val INT_BYTES: Int = 4
   private const val LITTLE_ENDIAN_MARKER: Int = 0x04030201
+  private const val METADATA_ALIGNMENT: Int = 4
   internal val TEXTURE_TARGET: Texture.Sampler = Texture.Sampler.SAMPLER_CUBEMAP
 }

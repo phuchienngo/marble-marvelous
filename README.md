@@ -182,7 +182,7 @@ Cloud mask cache:
 
 Until the renderer uploads all six weather faces, the local cloud texture
 supplies both density and detail. All wallpapers use the imported
-`astronomy/clouds.ktx` when available, with `earth/clouds.ktx` as fallback.
+`astronomy/clouds.ktx.xz` when available, with `earth/clouds.ktx.xz` as fallback.
 The surface and cloud shell switch together. In weather mode, the shader
 blends near-native MODIS samples with lower-resolution coverage. Contrast
 from the local texture and several scales of 3D noise give the clouds
@@ -230,8 +230,8 @@ renderer keeps the last valid cache.
   (lock/unlock, app switches) — only the swap chain is recreated — and the
   swap chain is torn down without a main-thread `flushAndWait()` to avoid an
   ANR during Surface teardown.
-- Texture assets are uploaded as compressed KTX/R8 cubemaps and stay out of the
-  Java heap after upload.
+- Bundled cubemaps are stored as XZ-compressed KTX files. The loader decompresses
+  each mip directly into its GPU upload buffer with a bounded XZ dictionary.
 
 ## Native Libraries
 

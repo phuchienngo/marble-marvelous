@@ -10,7 +10,9 @@ import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.tukaani.xz.XZInputStream
 import java.io.File
+import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.LocalDate
@@ -149,14 +151,14 @@ internal class FilamentEarthTextures private constructor(
       try {
         val dayMap: Texture = load(
           if (usesAstronomyTextures) {
-            "astronomy/day.ktx"
+            "astronomy/day.ktx.xz"
           } else {
             FilamentEarthAssetPaths.dayMapForMonth(month)
           }
         )
         val nightMap: Texture = load(
           if (usesAstronomyTextures) {
-            "astronomy/night.ktx"
+            "astronomy/night.ktx.xz"
           } else {
             FilamentEarthAssetPaths.NIGHT_MAP
           }
@@ -178,11 +180,11 @@ internal class FilamentEarthTextures private constructor(
     }
 
     internal fun hasAstronomySet(files: Set<String>): Boolean =
-      files.containsAll(setOf("day.ktx", "night.ktx", "clouds.ktx"))
+      files.containsAll(setOf("day.ktx.xz", "night.ktx.xz", "clouds.ktx.xz"))
 
     internal fun cloudDetailAsset(astronomyFiles: Set<String>): String =
-      if ("clouds.ktx" in astronomyFiles) {
-        "astronomy/clouds.ktx"
+      if ("clouds.ktx.xz" in astronomyFiles) {
+        "astronomy/clouds.ktx.xz"
       } else {
         FilamentEarthAssetPaths.CLOUD_DETAIL_MAP
       }
@@ -203,8 +205,11 @@ internal class FilamentEarthTextures private constructor(
       engine: Engine,
       assetPath: String
     ): Texture {
-      val uploadBuffer: ByteBuffer = FilamentDirectBuffers.fromAsset(context, assetPath)
-      return FilamentKtxCubeTextureArrayLoader.createTexture(engine, uploadBuffer)
+      return context.assets.open(assetPath).use packedTexture@{ asset: InputStream ->
+        return@packedTexture XZInputStream(asset, XZ_MEMORY_LIMIT_KIB).use textureData@{ input: XZInputStream ->
+          return@textureData FilamentKtxCubeTextureArrayLoader.createTexture(engine, input)
+        }
+      }
     }
 
     /**
@@ -406,5 +411,6 @@ internal class FilamentEarthTextures private constructor(
     private const val MIP_AVERAGE_ROUNDING: Int = 2
     private const val MIP_SAMPLE_COUNT: Int = 4
     private const val UNSIGNED_BYTE_MASK: Int = 0xFF
+    private const val XZ_MEMORY_LIMIT_KIB: Int = 2048
   }
 }

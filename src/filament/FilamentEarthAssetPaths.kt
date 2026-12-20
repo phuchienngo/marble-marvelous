@@ -1,17 +1,17 @@
 package com.phuchienngo.marblemarvelous.filament
 
 internal object FilamentEarthAssetPaths {
-  const val CLOUD_DETAIL_MAP: String = "earth/clouds.ktx"
-  const val NIGHT_MAP: String = "earth/nightMap.ktx"
+  const val CLOUD_DETAIL_MAP: String = "earth/clouds.ktx.xz"
+  const val NIGHT_MAP: String = "earth/nightMap.ktx.xz"
 
   fun dayMapForMonth(month: Int): String {
     require(month in MIN_MONTH..MAX_MONTH) validMonth@{
       return@validMonth "month must be in 1..12"
     }
     return when {
-      month !in MARCH..NOVEMBER -> "earth/dayMap-Winter.ktx"
-      month in JUNE..<SEPTEMBER -> "earth/dayMap-Summer.ktx"
-      else -> "earth/dayMap-Spring-Fall.ktx"
+      month !in MARCH..NOVEMBER -> "earth/dayMap-Winter.ktx.xz"
+      month in JUNE..<SEPTEMBER -> "earth/dayMap-Summer.ktx.xz"
+      else -> "earth/dayMap-Spring-Fall.ktx.xz"
     }
   }
 

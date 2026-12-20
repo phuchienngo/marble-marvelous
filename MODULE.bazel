@@ -26,6 +26,7 @@ maven.install(
         "com.google.dagger:hilt-android-compiler:2.60",
         "com.google.dagger:hilt-core:2.60",
         "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0",
+        "org.tukaani:xz:1.13",
         "junit:junit:4.13.2",
     ],
     fetch_sources = True,

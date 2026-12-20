@@ -14,6 +14,7 @@
     "com.google.j2objc:j2objc-annotations": 2003271689,
     "junit:junit": -744267592,
     "org.jetbrains.kotlinx:kotlinx-coroutines-android": -686605483,
+    "org.tukaani:xz": 744344512,
     "repositories": 1670674627
   },
   "__RESOLVED_ARTIFACTS_HASH": {
@@ -130,7 +131,9 @@
     "org.jetbrains:annotations": -1663747638,
     "org.jetbrains:annotations:jar:sources": -1664347631,
     "org.jspecify:jspecify": 117231129,
-    "org.jspecify:jspecify:jar:sources": -2134060298
+    "org.jspecify:jspecify:jar:sources": -2134060298,
+    "org.tukaani:xz": 424741619,
+    "org.tukaani:xz:jar:sources": 25401999
   },
   "artifacts": {
     "androidx.activity:activity": {
@@ -631,6 +634,13 @@
         "sources": "adf0898191d55937fb3192ba971826f4f294292c4a960740f3c27310e7b70296"
       },
       "version": "1.0.0"
+    },
+    "org.tukaani:xz": {
+      "shasums": {
+        "jar": "f70ae2e4063c125d2eba65752e166445239162ba8f0cdc60230a08c1b6902e2c",
+        "sources": "55faf668f5692b0c9e6fb41906040046d4b6adad91a41c0cbeb579e2690d25b0"
+      },
+      "version": "1.13"
     }
   },
   "dependencies": {
@@ -1276,6 +1286,17 @@
     ],
     "org.jspecify:jspecify": [
       "org.jspecify.annotations"
+    ],
+    "org.tukaani:xz": [
+      "org.tukaani.xz",
+      "org.tukaani.xz.check",
+      "org.tukaani.xz.common",
+      "org.tukaani.xz.delta",
+      "org.tukaani.xz.index",
+      "org.tukaani.xz.lz",
+      "org.tukaani.xz.lzma",
+      "org.tukaani.xz.rangecoder",
+      "org.tukaani.xz.simple"
     ]
   },
   "repositories": {
@@ -1393,7 +1414,9 @@
       "org.jetbrains:annotations",
       "org.jetbrains:annotations:jar:sources",
       "org.jspecify:jspecify",
-      "org.jspecify:jspecify:jar:sources"
+      "org.jspecify:jspecify:jar:sources",
+      "org.tukaani:xz",
+      "org.tukaani:xz:jar:sources"
     ],
     "https://repo1.maven.org/maven2/": [
       "androidx.activity:activity:aar",
@@ -1509,7 +1532,9 @@
       "org.jetbrains:annotations",
       "org.jetbrains:annotations:jar:sources",
       "org.jspecify:jspecify",
-      "org.jspecify:jspecify:jar:sources"
+      "org.jspecify:jspecify:jar:sources",
+      "org.tukaani:xz",
+      "org.tukaani:xz:jar:sources"
     ]
   },
   "services": {

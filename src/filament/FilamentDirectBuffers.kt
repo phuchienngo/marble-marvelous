@@ -2,6 +2,7 @@ package com.phuchienngo.marblemarvelous.filament
 
 import android.content.Context
 import android.content.res.AssetFileDescriptor
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.nio.ByteBuffer
@@ -25,7 +26,7 @@ internal object FilamentDirectBuffers {
     val declaredLength: Int = declaredAssetLength(context, assetPath)
     if (declaredLength >= 0) {
       return context.assets.open(assetPath).use asset@{ inputStream: InputStream ->
-        return@asset streamIntoDirectBuffer(inputStream, declaredLength)
+        return@asset readDirect(Channels.newChannel(inputStream), declaredLength)
       }
     }
     val bytes: ByteArray =
@@ -63,18 +64,17 @@ internal object FilamentDirectBuffers {
     }
   }
 
-  private fun streamIntoDirectBuffer(
-    inputStream: InputStream,
+  fun readDirect(
+    channel: ReadableByteChannel,
     length: Int
   ): ByteBuffer {
     val buffer: ByteBuffer =
       ByteBuffer
         .allocateDirect(length)
         .order(ByteOrder.nativeOrder())
-    val channel: ReadableByteChannel = Channels.newChannel(inputStream)
     while (buffer.hasRemaining()) {
       if (channel.read(buffer) < 0) {
-        break
+        throw EOFException("Asset ended before reading $length bytes")
       }
     }
     buffer.flip()
