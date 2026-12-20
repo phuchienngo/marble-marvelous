@@ -109,7 +109,7 @@ fragment {
     float longBridge = max(opposingCloudCover(n, (across + along) * 0.017),
                            opposingCloudCover(n, (across - along) * 0.017));
     float bridge = mix(max(shortBridge, longBridge), min(shortBridge, longBridge), 0.22);
-    float support = smoothstep(0.19, 0.59, neighborhood) * smoothstep(0.26, 0.71, bridge);
+    float support = smoothstep(0.28, 0.63, neighborhood) * smoothstep(0.35, 0.73, bridge);
     front += max(bridge - front, 0.0) * support * 0.91;
     float clusterCore = support * smoothstep(0.36, 0.76, front);
 
@@ -130,8 +130,10 @@ fragment {
     // Keep a continuous base inside dense groups. Height and lighting still
     // vary across the base, so the joined clouds retain round lobes.
     float coreCoverage = clusterCore * mix(0.28, 0.75, smoothstep(0.26, 0.86, lobes));
-    float coverage = smoothstep(0.02, 0.62, front)
+    float coverage = smoothstep(0.20, 0.64, front)
                    * max(smoothstep(0.09, 0.96, density), coreCoverage);
+    // Fade out the low-coverage veil while keeping the opacity of dense banks.
+    coverage *= smoothstep(0.10, 0.40, coverage);
 
     // Dense clouds can be opaque while still showing relief. Compress the
     // tallest peaks smoothly so their lighting gradients survive full cover.
@@ -159,7 +161,7 @@ fragment {
       float4 properties = texture(materialParams_cloudPropertiesMap, n, 1.3);
       float opticalDepth = properties.b / max(properties.a, 0.004);
       float transmission = exp2(-opticalDepth * 3.4);
-      dayOpacity = mix(dayOpacity, mix(1.0, 0.46, transmission), properties.a);
+      dayOpacity = mix(dayOpacity, mix(1.0, 0.20, transmission), properties.a);
     }
     float opacity = coverage * mix(0.16, dayOpacity, daylight);
     return float4(color * opacity, opacity);
