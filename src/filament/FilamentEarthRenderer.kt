@@ -21,6 +21,7 @@ import com.phuchienngo.marblemarvelous.location.UserLocationEarth
 import com.phuchienngo.marblemarvelous.math.Vec3
 import com.phuchienngo.marblemarvelous.utils.DateUtils
 import com.phuchienngo.marblemarvelous.utils.FrustumUtils
+import java.io.File
 import java.time.Instant
 import kotlin.math.cos
 import kotlin.math.max
@@ -211,12 +212,13 @@ internal class FilamentEarthRenderer(
     )
   }
 
-  suspend fun reloadCloudMask(context: Context): Boolean =
+  suspend fun reloadCloudMask(context: Context, googleCache: File?): Boolean =
     earthTextures.reloadCloudMask(
       context = context,
       engine = engine,
       surface = materialInstance,
-      shell = cloudMaterialInstance
+      shell = cloudMaterialInstance,
+      googleCache = googleCache
     )
 
   fun hasWeather(): Boolean = earthTextures.hasWeather

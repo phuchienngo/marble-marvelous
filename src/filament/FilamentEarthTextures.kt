@@ -8,6 +8,7 @@ import com.google.android.filament.Texture
 import com.google.android.filament.TextureSampler
 import com.phuchienngo.marblemarvelous.filament.FilamentRuntime.TextureLease
 import com.phuchienngo.marblemarvelous.filament.FilamentUploadBuffers.Upload
+import com.phuchienngo.marblemarvelous.weather.GoogleClouds
 import com.phuchienngo.marblemarvelous.weather.NasaCloudProperties
 import com.phuchienngo.marblemarvelous.weather.NasaCloudPropertyCache
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
@@ -23,6 +24,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.nio.ByteBuffer
+import java.time.Instant
 import java.time.LocalDate
 import java.util.Calendar
 import java.util.concurrent.atomic.AtomicInteger
@@ -64,7 +66,8 @@ internal class FilamentEarthTextures private constructor(
     context: Context,
     engine: Engine,
     surface: MaterialInstance,
-    shell: MaterialInstance
+    shell: MaterialInstance,
+    googleCache: File?
   ): Boolean {
     if (usesAstronomyTextures) {
       return false
@@ -73,7 +76,7 @@ internal class FilamentEarthTextures private constructor(
     FilamentRuntime.retainEngine(engine)
     try {
       return weatherUploads.withLock uploadWeather@{
-        return@uploadWeather replaceWeather(context, engine, surface, shell)
+        return@uploadWeather replaceWeather(context, engine, surface, shell, googleCache)
       }
     } finally {
       FilamentRuntime.releaseEngine()
@@ -84,13 +87,17 @@ internal class FilamentEarthTextures private constructor(
     context: Context,
     engine: Engine,
     surface: MaterialInstance,
-    shell: MaterialInstance
+    shell: MaterialInstance,
+    googleCache: File?
   ): Boolean {
     val previous: WeatherTextures? = weather
     val cleanup: FailureCleanupStack = FailureCleanupStack()
-    val next: WeatherTextures
+    val next: WeatherTextures?
     try {
-      next = acquireWeather(context, engine, previous, cleanup) ?: return false
+      next = acquireWeather(context.cacheDir, engine, previous, cleanup, googleCache)
+      if (next === previous) {
+        return false
+      }
       cleanup.register restoreSurface@{
         bindWeather(surface, previous)
         return@restoreSurface
@@ -108,13 +115,18 @@ internal class FilamentEarthTextures private constructor(
     }
 
     weather = next
-    if (previous != null && previous.mask !== next.mask) {
+    if (previous != null && previous.mask !== next?.mask) {
       previous.mask.release()
     }
-    if (previous?.properties !== next.properties) {
+    if (previous?.properties !== next?.properties) {
       previous?.properties?.release()
     }
-    val propertyFormat: Texture.InternalFormat? = next.signature.properties?.layout?.internalFormat
+    when (next?.signature?.isGoogle) {
+      true -> Log.i(TAG, "Bound Google cloud cubemap")
+      false -> Log.i(TAG, "Bound NASA cloud coverage")
+      else -> Unit
+    }
+    val propertyFormat: Texture.InternalFormat? = next?.signature?.properties?.layout?.internalFormat
     if (propertyFormat != null) {
       Log.i(TAG, "Bound satellite cloud property texture ($propertyFormat)")
     }
@@ -124,6 +136,7 @@ internal class FilamentEarthTextures private constructor(
   private fun bindWeather(materialInstance: MaterialInstance, textures: WeatherTextures?) {
     val properties: Texture? = textures?.properties?.texture
     materialInstance.setParameter(FilamentEarthMaterial.HAS_WEATHER, textures != null)
+    materialInstance.setParameter(FilamentEarthMaterial.HAS_GOOGLE_CLOUDS, textures?.signature?.isGoogle == true)
     materialInstance.setParameter(
       FilamentEarthMaterial.CLOUD_MASK_MAP,
       textures?.mask?.texture ?: cloudDetailMap.texture,
@@ -140,54 +153,84 @@ internal class FilamentEarthTextures private constructor(
   )
 
   private suspend fun acquireWeather(
-    context: Context,
+    directory: File,
     engine: Engine,
+    previous: WeatherTextures?,
+    cleanup: FailureCleanupStack,
+    googleCache: File?
+  ): WeatherTextures? {
+    if (googleCache != null && GoogleClouds.isFreshCache(googleCache, Instant.now())) {
+      val google: WeatherTextures? = acquireWeatherFiles(
+        engine, googleCache, null, CloudTextureLayout.GOOGLE, previous, cleanup
+      )
+      if (google != null) {
+        return google
+      }
+    }
+    val nasa: WeatherTextures? = acquireWeatherFiles(
+      engine, NasaClouds.cacheFile(directory), NasaCloudProperties.cacheFile(directory),
+      CloudTextureLayout.COVERAGE, previous, cleanup
+    )
+    if (nasa != null || previous?.signature?.isGoogle == true) {
+      return nasa
+    }
+    return previous
+  }
+
+  private suspend fun acquireWeatherFiles(
+    engine: Engine,
+    coverageFile: File,
+    propertiesFile: File?,
+    layout: CloudTextureLayout,
     previous: WeatherTextures?,
     cleanup: FailureCleanupStack
   ): WeatherTextures? {
     val version: WeatherCacheVersion? = withContext(Dispatchers.IO) cacheVersion@{
-      return@cacheVersion readCacheVersion(context.cacheDir)
+      return@cacheVersion WeatherCacheVersion.read(coverageFile, propertiesFile)
     }
     val shared: ResidentWeather? = residentWeather
     if (version != null && shared != null && version == shared.version) {
       if (previous?.signature == shared.signature) {
-        return null
+        return previous
       }
       val retained: WeatherTextures? = retainWeather(shared.signature, cleanup)
       if (retained != null) {
-        Log.i(TAG, "Reused resident NASA cloud textures")
+        Log.i(TAG, "Reused resident cloud textures")
         return retained
       }
     }
-    val directory: File = context.cacheDir
     val coverage: CloudLayer = loadCloudLayer(
       engine = engine,
-      file = NasaClouds.cacheFile(directory),
+      file = coverageFile,
       expectedDate = null,
-      defaultLayout = CloudTextureLayout.COVERAGE,
+      defaultLayout = layout,
       previousTexture = previous?.mask,
       previousSignature = previous?.signature?.coverage,
       cleanup = cleanup,
       compactProperties = false
     ) ?: return null
-    val properties: CloudLayer? = loadCloudLayer(
-      engine = engine,
-      file = NasaCloudProperties.cacheFile(directory),
-      expectedDate = coverage.date,
-      defaultLayout = CloudTextureLayout.PROPERTIES,
-      previousTexture = previous?.properties,
-      previousSignature = previous?.signature?.properties,
-      cleanup = cleanup,
-      compactProperties = Texture.isTextureSwizzleSupported(engine) &&
-        Texture.isTextureFormatSupported(engine, Texture.InternalFormat.RG8)
-    )
+    val properties: CloudLayer? = if (propertiesFile == null) {
+      null
+    } else {
+      loadCloudLayer(
+        engine = engine,
+        file = propertiesFile,
+        expectedDate = coverage.date,
+        defaultLayout = CloudTextureLayout.PROPERTIES,
+        previousTexture = previous?.properties,
+        previousSignature = previous?.signature?.properties,
+        cleanup = cleanup,
+        compactProperties = Texture.isTextureSwizzleSupported(engine) &&
+          Texture.isTextureFormatSupported(engine, Texture.InternalFormat.RG8)
+      )
+    }
     val signature: WeatherSignature = WeatherSignature(coverage.signature, properties?.signature)
     if (signature == previous?.signature) {
-      return null
+      return previous
     }
     if (version != null) {
       val latestVersion: WeatherCacheVersion? = withContext(Dispatchers.IO) cacheVersion@{
-        return@cacheVersion readCacheVersion(directory)
+        return@cacheVersion WeatherCacheVersion.read(coverageFile, propertiesFile)
       }
       if (version == latestVersion) {
         residentWeather = ResidentWeather(version, signature)
@@ -224,7 +267,7 @@ internal class FilamentEarthTextures private constructor(
     private var residentWeather: ResidentWeather? = null
     private val weatherUploads: Mutex = Mutex()
 
-    // Only Seasonal replaces its initial cloud texture with the NASA cache.
+    // Only Seasonal replaces its initial cloud texture with satellite observations.
     fun create(context: Context, engine: Engine, style: EarthStyle): FilamentEarthTextures {
       val calendar: Calendar = Calendar.getInstance()
       val month: Int = calendar.get(Calendar.MONTH) + 1
@@ -458,9 +501,6 @@ internal class FilamentEarthTextures private constructor(
       return createCloudMipBuffers(tail, tailFaceSize, layout.channels, uploads)
     }
 
-    private fun readCacheVersion(directory: File): WeatherCacheVersion? =
-      WeatherCacheVersion.read(NasaClouds.cacheFile(directory), NasaCloudProperties.cacheFile(directory))
-
     private fun createCloudTexture(engine: Engine, layout: CloudTextureLayout): Texture {
       val builder: Texture.Builder = Texture
         .Builder()
@@ -480,7 +520,7 @@ internal class FilamentEarthTextures private constructor(
           Texture.Swizzle.SUBSTITUTE_ZERO, Texture.Swizzle.SUBSTITUTE_ZERO,
           Texture.Swizzle.CHANNEL_0, Texture.Swizzle.CHANNEL_1
         )
-        CloudTextureLayout.COVERAGE, CloudTextureLayout.PROPERTIES -> Unit
+        CloudTextureLayout.GOOGLE, CloudTextureLayout.COVERAGE, CloudTextureLayout.PROPERTIES -> Unit
       }
       return builder.build(engine)
     }
@@ -644,10 +684,13 @@ internal class FilamentEarthTextures private constructor(
 
     private data class CloudLayerSignature(val layout: CloudTextureLayout, val checksum: Long) {
       val key: String
-        get() = "nasa/${layout.name}/$checksum"
+        get() = "weather/${layout.name}/$checksum"
     }
 
-    private data class WeatherSignature(val coverage: CloudLayerSignature, val properties: CloudLayerSignature?)
+    private data class WeatherSignature(val coverage: CloudLayerSignature, val properties: CloudLayerSignature?) {
+      val isGoogle: Boolean
+        get() = coverage.layout == CloudTextureLayout.GOOGLE
+    }
 
     private data class ResidentWeather(val version: WeatherCacheVersion, val signature: WeatherSignature)
 
@@ -658,6 +701,7 @@ internal class FilamentEarthTextures private constructor(
       val format: Texture.Format,
       val product: NasaCloudProperties.Product?
     ) {
+      GOOGLE(GoogleClouds.FACE_SIZE, 1, Texture.InternalFormat.R8, Texture.Format.R, null),
       COVERAGE(NasaClouds.FACE, 1, Texture.InternalFormat.R8, Texture.Format.R, null),
       PROPERTIES(
         NasaCloudProperties.FACE_SIZE, NasaCloudProperties.CHANNELS,

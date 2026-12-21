@@ -14,7 +14,7 @@ are here" location marker.
 - NOAA and bundled country data use small format-specific parsers.
 - Date/time math uses `java.time`.
 - Runtime permission screen is a plain `View`.
-- Cached cloud masks are generated from NASA GIBS MODIS cloud-fraction imagery.
+- Seasonal Earth uses Google cloud imagery with a NASA GIBS MODIS fallback.
 - Aurora activity is polled from the NOAA SWPC planetary Kp-index feed while
   the wallpaper is visible, and paused otherwise.
 - The location marker shares one app-scoped `UserLocationEarth` instance
@@ -83,8 +83,8 @@ location for the entire app. Earth uses the time zone or region as a fallback.
   view of the rotating globe.
 - **Earth Detail** shares the same three textures and holds a close view
   centered on the viewer's location as the sunlight changes.
-- **Seasonal Earth** uses the original seasonal surface textures, with a
-  NASA cloud mask when available. This entry keeps the original Android
+- **Seasonal Earth** uses the original seasonal surface textures with satellite
+  clouds from Google or NASA GIBS. This entry keeps the original Android
   service name so Android can still resolve it after an upgrade.
 
 All three use the NOAA aurora feed. Bazel packages the textures in
@@ -141,12 +141,17 @@ Application id and package: `com.phuchienngo.marblemarvelous`.
   faces as native cubemaps so filtering remains continuous across face edges.
 - `filament/FilamentEarthMesh.kt` streams the packed vertex and index buffers to
   Filament. The repository keeps `earth.g3db` as the source mesh.
+- `weather/GoogleClouds.kt` downloads and caches the red channel of the Google cloud cubemap.
 - `weather/NasaClouds.kt` builds cached raw cloud-mask faces from public NASA
   GIBS MODIS imagery over the Android HTTPS stack.
 
 ## Weather And Clouds
 
-Seasonal Earth uses three cloud inputs.
+Seasonal Earth checks the Google cloud feed every 15 minutes while it is visible.
+The renderer uses the cubemap intensity directly for clouds and shadows. A failed
+download or a snapshot at least eight hours old selects the NASA GIBS fallback.
+
+The NASA fallback uses three cloud inputs.
 
 - `cloudMaskMap`: recent NASA MODIS coverage generated in the app cache.
 - `cloudDetailMap`: local cloud texture used for fine detail.
@@ -201,8 +206,8 @@ The [DSCOVR EPIC view of Africa](https://epic.gsfc.nasa.gov/epic-galleries/2022/
 is a visual reference for cloud highlights.
 
 NASA GIBS is public and requires no account, API key, generated secret resource,
-or build-time environment variable. If imagery is temporarily unavailable, the
-renderer keeps the last valid cache.
+or build-time environment variable. If both feeds are temporarily unavailable, the
+renderer uses its last valid NASA cache or the bundled cloud texture.
 
 ## Aurora And Location Marker
 

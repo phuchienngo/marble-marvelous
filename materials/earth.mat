@@ -11,6 +11,7 @@ material {
   parameters : [
     { type : bool, name : astronomy },
     { type : bool, name : hasWeather },
+    { type : bool, name : hasGoogleClouds },
     { type : bool, name : hasCloudProperties },
     { type : samplerCubemap, format : float, precision : medium, name : dayMap },
     { type : samplerCubemap, format : float, precision : medium, name : nightMap },
@@ -112,7 +113,9 @@ fragment {
       opticalShadow = mix(opticalShadow, mix(0.28, 0.73, 1.0 - exp2(-opticalDepth * 3.0)), thickness.y);
     }
     float cloudShadowCoverage;
-    if (materialParams.hasWeather) {
+    if (materialParams.hasGoogleClouds) {
+      cloudShadowCoverage = texture(materialParams_cloudMaskMap, shadowLookup.zxy).r;
+    } else if (materialParams.hasWeather) {
       // MODIS describes area coverage. Cast a diffuse shadow across that area.
       cloudShadowCoverage = texture(materialParams_cloudMaskMap, shadowLookup, 2.0).r * opticalShadow;
     } else {

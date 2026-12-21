@@ -809,7 +809,7 @@ internal class NasaClouds {
       observationDate: LocalDate
     ): Boolean = isCacheCurrent(cacheFile(cacheDirectory), observationDate, CACHE_FACE_BYTES)
 
-    private fun isCacheCurrent(
+    internal fun isCacheCurrent(
       cacheFile: File,
       observationDate: LocalDate,
       faceBytes: Int

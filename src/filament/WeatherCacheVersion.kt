@@ -7,7 +7,7 @@ import java.nio.file.NoSuchFileException
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 
-/** Identifies the original files behind a set of GPU textures. NASA publishes via atomic rename. */
+/** Identifies the files behind a set of GPU textures after an atomic cache replacement. */
 @ConsistentCopyVisibility
 internal data class WeatherCacheVersion private constructor(
   private val coverage: FileStamp,
@@ -16,11 +16,15 @@ internal data class WeatherCacheVersion private constructor(
   private data class FileStamp(val key: Any, val length: Long, val modified: FileTime)
 
   companion object {
-    fun read(coverage: File, properties: File): WeatherCacheVersion? {
+    fun read(coverage: File, properties: File?): WeatherCacheVersion? {
       return try {
         val mask: FileStamp = stamp(coverage)
         val physical: FileStamp? = try {
-          stamp(properties)
+          if (properties == null) {
+            null
+          } else {
+            stamp(properties)
+          }
         } catch (_: NoSuchFileException) {
           null
         }

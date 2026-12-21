@@ -10,6 +10,7 @@ material {
   ],
   parameters : [
     { type : bool, name : hasWeather },
+    { type : bool, name : hasGoogleClouds },
     { type : bool, name : hasCloudProperties },
     { type : samplerCubemap, format : float, precision : medium, name : cloudMaskMap },
     { type : samplerCubemap, format : float, precision : medium, name : cloudPropertiesMap },
@@ -91,6 +92,16 @@ fragment {
   float opposingCloudCover(highp float3 n, highp float3 offset) {
     return min(texture(materialParams_cloudMaskMap, n - offset, 1.6).r,
                texture(materialParams_cloudMaskMap, n + offset, 1.6).r);
+  }
+
+  float4 googleClouds(highp float3 lookup, float sun) {
+    // The feed supplies the intensity used for compositing in its cubemap axes.
+    float intensity = texture(materialParams_cloudMaskMap, lookup.zxy).r;
+    float daylight = smoothstep(-0.18, 0.28, sun);
+    float opacity = intensity * mix(0.60, 0.90, daylight);
+    float illumination = 0.60 + 0.40 * max(sun, 0.0);
+    float3 color = mix(float3(0.26, 0.29, 0.34), float3(illumination), daylight);
+    return float4(color * opacity, opacity);
   }
 
   float4 weatherClouds(highp float3 n, float3 tangentLight, float sun) {
@@ -277,7 +288,9 @@ fragment {
     float lightDirection = dot(lookup, lightVector);
     float3 tangentLight = cloudLightVector - cloudLookup * lightDirection;
     float4 cloud;
-    if (materialParams.hasWeather) {
+    if (materialParams.hasGoogleClouds) {
+      cloud = googleClouds(cloudLookup, lightDirection);
+    } else if (materialParams.hasWeather) {
       cloud = weatherClouds(cloudLookup, tangentLight, lightDirection);
     } else {
       cloud = bundledClouds(cloudLookup, cloudLightVector, lightDirection, tangentLight);

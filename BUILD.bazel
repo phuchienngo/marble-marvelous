@@ -159,6 +159,14 @@ kt_jvm_test(
 )
 
 kt_jvm_test(
+    name = "GoogleCloudsTest",
+    srcs = ["test/weather/GoogleCloudsTest.kt"],
+    associates = [":app_lib"],
+    test_class = "com.phuchienngo.marblemarvelous.weather.GoogleCloudsTest",
+    deps = _TEST_DEPS,
+)
+
+kt_jvm_test(
     name = "NasaCloudsTest",
     srcs = ["test/weather/NasaCloudsTest.kt"],
     associates = [":app_lib"],
@@ -178,6 +186,7 @@ test_suite(
         ":FilamentMaterialAssetPathsTest",
         ":FilamentMaterialSourceChecksumTest",
         ":FilamentSunDirectionTest",
+        ":GoogleCloudsTest",
         ":LocationFallbackTest",
         ":NasaCloudsTest",
         ":WallpaperLifecycleRegressionTest",

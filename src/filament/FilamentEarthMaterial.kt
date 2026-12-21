@@ -3,6 +3,7 @@ package com.phuchienngo.marblemarvelous.filament
 internal object FilamentEarthMaterial {
   const val ASTRONOMY: String = "astronomy"
   const val HAS_WEATHER: String = "hasWeather"
+  const val HAS_GOOGLE_CLOUDS: String = "hasGoogleClouds"
   const val HAS_CLOUD_PROPERTIES: String = "hasCloudProperties"
   const val CLOUD_PROPERTIES_MAP: String = "cloudPropertiesMap"
   const val ASSET_PATH: String = "filament/earth.filamat"

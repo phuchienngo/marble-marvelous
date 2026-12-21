@@ -3,6 +3,7 @@ package com.phuchienngo.marblemarvelous.filament
 import android.content.Context
 import android.util.Log
 import com.phuchienngo.marblemarvelous.space.AuroraActivityProvider
+import com.phuchienngo.marblemarvelous.weather.GoogleClouds
 import com.phuchienngo.marblemarvelous.weather.NasaClouds
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
-import kotlin.time.Duration.Companion.hours
+import java.io.File
 import kotlin.time.Duration.Companion.minutes
 
 /** One independent poller per feed, shared across all visible engines. */
@@ -26,25 +27,27 @@ internal class WallpaperRefreshScheduler(
 ) {
   private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-  val cloudRevision: StateFlow<Int> =
-    flow clouds@{
+  val cloudWeather: StateFlow<CloudWeather?> =
+    flow<CloudWeather?> clouds@{
       while (currentCoroutineContext().isActive) {
-        // A cancelled previous collection may have committed while we were hidden.
-        emit(nasaClouds.cloudRevision)
-        try {
-          nasaClouds.generateCubeFaces(context)
-          emit(nasaClouds.cloudRevision)
-          nasaClouds.generateCloudProperties(context)
-        } catch (cancelled: CancellationException) {
-          throw cancelled
-        } catch (failure: Exception) {
-          Log.e(TAG, "Failed to generate NASA cloud cache", failure)
+        val googleCache: File? = GoogleClouds.refresh(context.cacheDir)
+        emit(CloudWeather(googleCache, nasaClouds.cloudRevision))
+        if (googleCache == null) {
+          try {
+            nasaClouds.generateCubeFaces(context)
+            emit(CloudWeather(null, nasaClouds.cloudRevision))
+            nasaClouds.generateCloudProperties(context)
+          } catch (cancelled: CancellationException) {
+            throw cancelled
+          } catch (failure: Exception) {
+            Log.e(TAG, "Failed to generate NASA cloud cache", failure)
+          }
+          emit(CloudWeather(null, nasaClouds.cloudRevision))
         }
-        emit(nasaClouds.cloudRevision)
-        delay(1.hours)
+        delay(15.minutes)
       }
       return@clouds
-    }.stateIn(scope, SharingStarted.WhileSubscribed(), nasaClouds.cloudRevision)
+    }.stateIn(scope, SharingStarted.WhileSubscribed(), null)
 
   val auroraActivity: StateFlow<Float?> =
     flow<Float?> aurora@{
@@ -61,4 +64,6 @@ internal class WallpaperRefreshScheduler(
   private companion object {
     const val TAG: String = "WallpaperRefresh"
   }
+
+  data class CloudWeather(val googleCache: File?, val nasaRevision: Int)
 }

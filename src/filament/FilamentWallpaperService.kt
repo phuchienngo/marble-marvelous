@@ -7,6 +7,7 @@ import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceHolder
 import com.phuchienngo.marblemarvelous.MarbleApplication
+import com.phuchienngo.marblemarvelous.filament.WallpaperRefreshScheduler.CloudWeather
 import com.phuchienngo.marblemarvelous.location.UserLocationEarth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +44,7 @@ open class FilamentWallpaperService : WallpaperService() {
     private var renderer: FilamentEarthRenderer? = null
     private var frameScheduled = false
     private var frameFailed = false
-    private var loadedRevision: Int? = null
+    private var loadedWeather: CloudWeather? = null
     private var waitForCachedWeather: Boolean = false
     private var isDestroyed = false
     private var isVisible = false
@@ -217,11 +218,11 @@ open class FilamentWallpaperService : WallpaperService() {
       refreshJob = refreshScope.launch observers@{
         if (style == EarthStyle.SEASONAL) {
           launch clouds@{
-            return@clouds refreshScheduler.cloudRevision.collect revision@{ revision: Int ->
-              if (revision != loadedRevision && reloadCloudMaskAndRender()) {
-                loadedRevision = revision
+            return@clouds refreshScheduler.cloudWeather.collect updateWeather@{ update: CloudWeather? ->
+              if (update != null && update != loadedWeather && reloadCloudMaskAndRender(update)) {
+                loadedWeather = update
               }
-              return@revision
+              return@updateWeather
             }
           }
         }
@@ -245,16 +246,16 @@ open class FilamentWallpaperService : WallpaperService() {
       renderOnce()
     }
 
-    private suspend fun reloadCloudMaskAndRender(): Boolean {
+    private suspend fun reloadCloudMaskAndRender(update: CloudWeather): Boolean {
       val currentRenderer: FilamentEarthRenderer = renderer ?: return false
       return try {
-        val changed: Boolean = currentRenderer.reloadCloudMask(applicationContext)
+        val changed: Boolean = currentRenderer.reloadCloudMask(applicationContext, update.googleCache)
         renderWeatherFrame(changed)
         true
       } catch (cancelled: CancellationException) {
         throw cancelled
       } catch (failure: Exception) {
-        Log.e(TAG, "Failed to reload NASA cloud texture", failure)
+        Log.e(TAG, "Failed to reload cloud texture", failure)
         renderWeatherFrame(changed = false)
         false
       }
@@ -334,7 +335,7 @@ open class FilamentWallpaperService : WallpaperService() {
       val currentRenderer: FilamentEarthRenderer = renderer ?: return
       renderer = null
       attachedSurface = null
-      loadedRevision = null
+      loadedWeather = null
       try {
         currentRenderer.destroy()
       } catch (throwable: Throwable) {
